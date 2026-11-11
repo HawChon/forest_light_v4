@@ -1,0 +1,337 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import GUI from 'lil-gui';
+import { buildLayout, defaultParams, type CameraSpec, type Polyline } from './layout.ts';
+import * as S from './shaders.ts';
+
+// ---------- 常量：镜头、色板 ----------
+
+// 可用 ?pitch=75&fov=50 临时改镜头做对比
+const query = new URLSearchParams(location.search);
+const CAM: CameraSpec = {
+  height: 1.2,
+  pitchDeg: Number(query.get('pitch') ?? 60),
+  fovYDeg: Number(query.get('fov') ?? 55),
+  aspect: 16 / 9,
+};
+const CANOPY_Y = 6;
+const BRANCH_Y = CANOPY_Y - 0.12; // 枝条在砖块下方，离镜头更近
+
+const PALETTE = {
+  sunCore: '#FFFDF2',
+  skyNear: '#F4F1CF',
+  skyFar: '#DFECE0',
+  // 最暗 → 透亮。最暗两级比文档原值调淡、偏暖，免得和枝条贴在一起分不开
+  brick: ['#2F4725', '#40602D', '#5A8038', '#8DB04C', '#BDD56C'],
+  warm: '#CBD868',
+  branch: '#16261C',
+  glowTint: '#FFF1C4',
+};
+
+/** 直接取 sRGB 数值，不经过 three 的颜色管理。 */
+function rgb(hex: string): THREE.Vector3 {
+  const n = parseInt(hex.slice(1), 16);
+  return new THREE.Vector3(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+}
+
+const params = {
+  archDeg: 35,
+  chaos: 0.5,
+  bloom: true,
+  bloomStrength: 0.3,
+  /** 截图时把时间定住，保证每次出图一致 */
+  frozenTime: null as number | null,
+};
+
+// ---------- 渲染器、镜头 ----------
+
+const canvas = document.getElementById('stage') as HTMLCanvasElement;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+renderer.autoClear = true;
+
+const camera = new THREE.PerspectiveCamera(CAM.fovYDeg, CAM.aspect, 0.5, 60);
+camera.position.set(0, CAM.height, 0);
+{
+  const p = THREE.MathUtils.degToRad(CAM.pitchDeg);
+  camera.lookAt(0, CAM.height + Math.sin(p), -Math.cos(p));
+}
+
+const scene = new THREE.Scene();
+const sunNdc = new THREE.Vector2(-0.92, -1.08); // 左下角，画面外一点
+const shared = {
+  uMask: { value: 0 },
+  uSun: { value: sunNdc },
+  uAspect: { value: CAM.aspect },
+};
+
+// ---------- 天空 ----------
+
+{
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: S.skyVert,
+    fragmentShader: S.skyFrag,
+    uniforms: {
+      ...shared,
+      uCore: { value: rgb(PALETTE.sunCore) },
+      uNear: { value: rgb(PALETTE.skyNear) },
+      uFar: { value: rgb(PALETTE.skyFar) },
+    },
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sky = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+  sky.frustumCulled = false;
+  sky.renderOrder = -10;
+  scene.add(sky);
+}
+
+// ---------- 砖块 ----------
+
+const layout = buildLayout(defaultParams, CAM, CANOPY_Y - CAM.height);
+console.info('[layout]', layout.stats);
+
+const brickUniforms = {
+  ...shared,
+  uArch: { value: 0 },
+  uChaos: { value: 1 },
+  uY0: { value: CANOPY_Y },
+  uScale: { value: 1.005 },
+  uC0: { value: rgb(PALETTE.brick[0]) },
+  uC1: { value: rgb(PALETTE.brick[1]) },
+  uC2: { value: rgb(PALETTE.brick[2]) },
+  uC3: { value: rgb(PALETTE.brick[3]) },
+  uC4: { value: rgb(PALETTE.brick[4]) },
+  uWarm: { value: rgb(PALETTE.warm) },
+  uTiltGain: { value: 0.8 },
+  uWash: { value: 0.35 },
+  uGrain: { value: 0.03 },
+  uShade: { value: 0.14 },
+  uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+  uSide: { value: defaultParams.side },
+  uY0s: { value: CANOPY_Y },
+  uTime: { value: 0 },
+  uThick: { value: null as THREE.Texture | null },
+  uThickRect: { value: new THREE.Vector4() },
+  uSunGain: { value: 0.32 },
+  uJitGain: { value: 0.07 },
+};
+
+{
+  const t = layout.thickTex;
+  const tex = new THREE.DataTexture(t.data, t.size, t.size, THREE.RedFormat, THREE.UnsignedByteType);
+  tex.minFilter = tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  brickUniforms.uThick.value = tex;
+  brickUniforms.uThickRect.value.set(t.minX, t.minZ, 1 / (t.maxX - t.minX), 1 / (t.maxZ - t.minZ));
+
+  const s = layout.side;
+  const rowH = (s * Math.sqrt(3)) / 2;
+  const geo = new THREE.BufferGeometry();
+  // 正放的三角形，重心在原点；倒放的由实例的朝向 -1 翻过去
+  geo.setAttribute(
+    'position',
+    new THREE.BufferAttribute(
+      new Float32Array([-s / 2, 0, -rowH / 3, s / 2, 0, -rowH / 3, 0, 0, (2 * rowH) / 3]),
+      3,
+    ),
+  );
+  geo.setAttribute('aCell', new THREE.InstancedBufferAttribute(layout.cell, 4));
+  geo.setAttribute('aSurf', new THREE.InstancedBufferAttribute(layout.surf, 3));
+  geo.setAttribute('aRand', new THREE.InstancedBufferAttribute(layout.rand, 4));
+  geo.setAttribute('aJit', new THREE.InstancedBufferAttribute(layout.jitter, 2));
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: S.brickVert,
+    fragmentShader: S.brickFrag,
+    uniforms: brickUniforms,
+    side: THREE.DoubleSide,
+  });
+  const bricks = new THREE.InstancedMesh(geo, mat, layout.count);
+  bricks.frustumCulled = false;
+  scene.add(bricks);
+}
+
+// ---------- 枝条剪影 ----------
+
+function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (const pl of branches) {
+    const base = pos.length / 3;
+    for (let i = 0; i < pl.length; i++) {
+      const a = pl[Math.max(0, i - 1)];
+      const b = pl[Math.min(pl.length - 1, i + 1)];
+      const tx = b.x - a.x, tz = b.z - a.z;
+      const l = Math.hypot(tx, tz) || 1;
+      const nx = -tz / l, nz = tx / l;
+      const p = pl[i];
+      pos.push(p.x + nx * p.w, y, p.z + nz * p.w, p.x - nx * p.w, y, p.z - nz * p.w);
+      if (i > 0) {
+        const k = base + i * 2;
+        idx.push(k - 2, k - 1, k, k - 1, k + 1, k);
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  return geo;
+}
+
+{
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: S.flatVert,
+    fragmentShader: S.flatFrag,
+    uniforms: { ...shared, uColor: { value: rgb(PALETTE.branch) } },
+    side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(ribbonGeometry(layout.branches, BRANCH_Y), mat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+}
+
+// ---------- 后期：选择性辉光 ----------
+// 辉光源那一遍把砖和枝条画成纯黑，只有天空（含缝里露出的天空）发光。
+
+const rtOpts = { type: THREE.HalfFloatType, samples: 4 };
+const bloomComposer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, rtOpts));
+bloomComposer.renderToScreen = false;
+bloomComposer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(4, 4), 1.0, 1.0, 0.0);
+bloomComposer.addPass(bloomPass);
+
+const finalComposer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, rtOpts));
+finalComposer.addPass(new RenderPass(scene, camera));
+const mixPass = new ShaderPass(
+  new THREE.ShaderMaterial({
+    vertexShader: S.mixVert,
+    fragmentShader: S.mixFrag,
+    uniforms: { tDiffuse: { value: null }, tBloom: { value: null }, uStrength: { value: 0 }, uTint: { value: rgb(PALETTE.glowTint) } },
+  }),
+  'tDiffuse',
+);
+finalComposer.addPass(mixPass);
+
+function setSize(w: number, h: number, pixelRatio: number) {
+  renderer.setPixelRatio(pixelRatio);
+  renderer.setSize(w, h, false);
+  bloomComposer.setPixelRatio(pixelRatio);
+  bloomComposer.setSize(w, h);
+  finalComposer.setPixelRatio(pixelRatio);
+  finalComposer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  shared.uAspect.value = w / h;
+}
+
+function render() {
+  brickUniforms.uArch.value = Math.tan(THREE.MathUtils.degToRad(params.archDeg));
+  brickUniforms.uChaos.value = params.chaos;
+  // 太阳的世界方向：屏幕上太阳位置对应的那条视线
+  camera.updateMatrixWorld();
+  brickUniforms.uSunDir.value
+    .set(sunNdc.x, sunNdc.y, 0.5)
+    .unproject(camera)
+    .sub(camera.position)
+    .normalize();
+  brickUniforms.uTime.value = params.frozenTime ?? performance.now() / 1000;
+  if (params.bloom) {
+    shared.uMask.value = 1;
+    bloomComposer.render();
+    shared.uMask.value = 0;
+    mixPass.uniforms.tBloom.value = bloomComposer.readBuffer.texture;
+    mixPass.uniforms.uStrength.value = params.bloomStrength;
+  } else {
+    mixPass.uniforms.uStrength.value = 0;
+  }
+  finalComposer.render();
+}
+
+function fit() {
+  setSize(window.innerWidth, window.innerHeight, Math.min(window.devicePixelRatio, 2));
+}
+window.addEventListener('resize', fit);
+fit();
+renderer.setAnimationLoop(render);
+
+// ---------- 调试面板 ----------
+
+const gui = new GUI({ title: 'M0' });
+gui.add(params, 'archDeg', 0, 60, 0.5).name('拱度 α_max (°)').listen();
+gui.add(params, 'chaos', 0, 2, 0.01).name('乱度 c_rand').listen();
+gui.add(params, 'bloom').name('辉光').listen();
+gui.add(params, 'bloomStrength', 0, 2, 0.01).name('辉光强度');
+gui.add(bloomPass, 'radius', 0, 1.5, 0.01).name('辉光半径');
+gui.add(brickUniforms.uWash, 'value', 0, 1, 0.01).name('晕染（片元占比）');
+gui.add(brickUniforms.uGrain, 'value', 0, 0.3, 0.005).name('纸纹');
+gui.add(brickUniforms.uShade, 'value', 0, 0.4, 0.005).name('上层叶影');
+gui.add(brickUniforms.uTiltGain, 'value', 0, 1.5, 0.01).name('倾角提亮');
+
+// ---------- 里程碑截图（仅开发时） ----------
+// 输出一张 2×2：上排 参考图 | 本作，下排是各自的灰度版。存进 screenshots/。
+
+interface ShotStats { p01: number; p50: number; p99: number }
+
+async function shot(name: string, archDeg: number, chaos: number, bloom: boolean): Promise<ShotStats> {
+  const W = 1600, H = 900;
+  const saved = { ...params };
+  Object.assign(params, { archDeg, chaos, bloom, frozenTime: 0 });
+  setSize(W, H, 1);
+  render();
+
+  const ours = document.createElement('canvas');
+  ours.width = W;
+  ours.height = H;
+  const octx = ours.getContext('2d', { willReadFrequently: true })!;
+  octx.drawImage(renderer.domElement, 0, 0);
+  Object.assign(params, saved);
+  fit();
+
+  // 不用 <img>.decode() 和 <canvas>.toBlob()：页面在后台时它们会一直挂着
+  const ref = await createImageBitmap(await (await fetch('/Materials/reference.png')).blob());
+
+  const cw = 1200, ch = 675;
+  const out = new OffscreenCanvas(cw * 2, ch * 2);
+  const ctx = out.getContext('2d')!;
+  ctx.drawImage(ref, 0, 0, cw, ch);
+  ctx.drawImage(ours, cw, 0, cw, ch);
+  ctx.filter = 'grayscale(1)';
+  ctx.drawImage(ref, 0, ch, cw, ch);
+  ctx.drawImage(ours, cw, ch, cw, ch);
+  ctx.filter = 'none';
+  ctx.font = '20px sans-serif';
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(cw + 8, 8, 330, 30);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`α_max ${archDeg}°  乱度 ${chaos}  辉光 ${bloom ? '开' : '关'}`, cw + 16, 30);
+
+  const blob = await out.convertToBlob({ type: 'image/png' });
+  await fetch(`/__shot?name=${encodeURIComponent(name)}`, { method: 'POST', body: blob });
+
+  // 灰度自检用的明度分位数
+  const data = octx.getImageData(0, 0, W, H).data;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < data.length; i += 4) {
+    hist[Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])]++;
+  }
+  const q = (f: number) => {
+    let acc = 0;
+    for (let v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc >= f * W * H) return v;
+    }
+    return 255;
+  };
+  return { p01: q(0.01), p50: q(0.5), p99: q(0.99) };
+}
+
+if (import.meta.env.DEV) {
+  Object.assign(window, {
+    __fl: {
+      params, layout, shot, render,
+      msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
+    },
+  });
+}

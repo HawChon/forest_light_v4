@@ -1,0 +1,224 @@
+// 全部着色器。颜色一律按显示用的 sRGB 数值直接写，不做线性空间转换和色调映射。
+
+export const brickVert = /* glsl */ `
+attribute vec4 aCell;   // x, z, 朝向, 法向微偏移
+attribute vec3 aSurf;   // h, dh/dx, dh/dz
+attribute vec4 aRand;   // 随机倾斜 x, z；厚度；备用
+attribute vec2 aJit;    // 明度抖动、色相抖动
+
+uniform float uArch;    // a = tan(alpha_max)
+uniform float uChaos;   // c_rand
+uniform float uY0;
+uniform float uScale;   // 砖放大约 0.5%，盖住共面时的发丝缝
+uniform float uAspect;
+uniform vec2 uSun;      // 太阳的屏幕位置 (NDC)
+uniform float uTiltGain, uSunGain, uJitGain;
+
+varying vec4 vBrick;
+varying vec2 vJit;
+varying vec2 vPlane;
+varying vec3 vWorld;
+
+void main() {
+  // 倾斜向量 t = 曲面 + 随机（风在 M2 加在这里）
+  vec2 t = -uArch * aSurf.yz + uChaos * aRand.xy;
+  vec3 ni = normalize(vec3(t.x, 1.0, t.y));
+
+  // 把 n=(0,1,0) 转到 ni 的旋转（Rodrigues），转轴 n × ni
+  vec3 v = vec3(position.x, 0.0, position.z) * aCell.z * uScale;
+  vec3 axis = vec3(ni.z, 0.0, -ni.x);
+  float s = length(axis);
+  if (s > 1e-6) {
+    vec3 k = axis / s;
+    v = v * ni.y + cross(k, v) * s + k * dot(k, v) * (1.0 - ni.y);
+  }
+
+  // 重心的面内坐标不变，只沿法向抬高到曲面上
+  vec3 center = vec3(aCell.x, uY0 + uArch * aSurf.x, aCell.y);
+  vec3 world = center + v + vec3(0.0, aCell.w, 0.0);
+  gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+
+  // ---- 取色：一块砖一个颜色，全部由实例属性决定 ----
+  float tilt = 1.0 - ni.y;                       // 1 - cos(alpha)，正好是缝宽占比
+  vec4 cc = projectionMatrix * viewMatrix * vec4(center, 1.0);
+  vec2 dv = (cc.xy / cc.w - uSun) * vec2(uAspect, 1.0);
+  float sun = exp(-dot(dv, dv) / 3.2);           // 横跨全画面的宽缓过渡
+
+  float thin = 1.0 - aRand.z;                    // 叶丛厚度场（主导）
+  float lit = smoothstep(0.0, 0.2, tilt);        // 一倾就亮，约 37° 封顶
+  float rest = uTiltGain * lit
+             + uSunGain * (sun - 0.35)
+             + uJitGain * aJit.x;
+  vBrick = vec4(thin, rest, lit, sun);
+  vJit = aJit;
+  // 片元在基准面内的位置（砖未转动时），用来连续采样厚度场
+  vPlane = aCell.xy + position.xz * aCell.z * uScale;
+  vWorld = world;
+}
+`;
+
+export const brickFrag = /* glsl */ `
+uniform float uMask;
+uniform float uWash;    // 片元采样的厚度场占几成
+uniform float uGrain;
+uniform sampler2D uThick;
+uniform vec4 uThickRect;                // minX, minZ, 1/宽, 1/高
+uniform vec3 uC0, uC1, uC2, uC3, uC4;   // 最暗 → 透亮
+uniform vec3 uWarm;
+uniform float uJitGain;
+varying vec4 vBrick;    // 单砖的：薄度、其余各项之和、倾角提亮、朝阳
+varying vec2 vJit;
+varying vec2 vPlane;
+varying vec3 vWorld;
+uniform vec3 uSunDir;   // 指向太阳的世界方向（y > 0）
+uniform float uSide;    // 砖的边长
+uniform float uShade;   // 上层叶影的明暗幅度
+uniform float uY0s;     // 树冠基准面高度
+uniform float uTime;
+
+vec3 ramp(float t) {
+  t = clamp(t, 0.0, 1.0) * 4.0;
+  vec3 c = mix(uC0, uC1, clamp(t, 0.0, 1.0));
+  c = mix(c, uC2, clamp(t - 1.0, 0.0, 1.0));
+  c = mix(c, uC3, clamp(t - 2.0, 0.0, 1.0));
+  c = mix(c, uC4, clamp(t - 3.0, 0.0, 1.0));
+  return c;
+}
+
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+             mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+
+// 上层叶影：在固定于空间的三角网格里查格子，每格一个明暗值。
+// 多数格子是空的（0），一部分投下影子（-1），少数漏下亮斑（+0.8）。
+float triCell(vec2 p, float s, float seed) {
+  float v = p.y / (s * 0.8660254);
+  float u = p.x / s - 0.5 * v;
+  vec2 c = floor(vec2(u, v));
+  vec2 f = vec2(u, v) - c;
+  float up = step(1.0, f.x + f.y);
+  float h = hash(c * 0.731 + vec2(up * 0.37 + seed, seed * 1.71));
+  return h < 0.36 ? -1.0 : (h > 0.82 ? 0.8 : 0.0);
+}
+// 四点取样，把格子边缘软化两三个像素，形状仍是清晰的三角形
+// 每层先转开一个角度（不与砖的网格对齐），再用低频噪声扭一下采样坐标：
+// 扭曲幅度约为格子的 8%，咬出来的是缺口而不是毛边，三角形仍认得出
+float triLayer(vec2 p, float s, float seed, float angle) {
+  float ca = cos(angle), sa = sin(angle);
+  p = vec2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+  vec2 q = p / s * 1.7 + seed * 13.1;
+  p += s * 0.16 * (vec2(vnoise(q), vnoise(q + vec2(31.7, 11.3))) - 0.5);
+  vec2 dx = dFdx(p), dy = dFdy(p);
+  return 0.25 * (triCell(p + 0.9 * dx + 0.35 * dy, s, seed)
+               + triCell(p - 0.9 * dx - 0.35 * dy, s, seed)
+               + triCell(p - 0.35 * dx + 0.9 * dy, s, seed)
+               + triCell(p + 0.35 * dx - 0.9 * dy, s, seed));
+}
+float canopyShade() {
+  // 沿太阳方向把片元投到上方的虚拟平面；砖转动、抬高时是从影子里穿过去的
+  vec2 slope = uSunDir.xz / max(uSunDir.y, 0.2);
+  vec2 drift = uTime * vec2(0.012, -0.007);
+  vec2 p1 = vWorld.xz + (uY0s + 0.7 - vWorld.y) * slope + drift;
+  vec2 p2 = vWorld.xz + (uY0s + 1.6 - vWorld.y) * slope - drift * 0.6;
+  // 角度取小而互不相同、和 30°/60° 无关的值；最大一套不超过砖的 2 倍
+  float sh = 0.46 * triLayer(p2 + vec2(0.13, 0.41), uSide * 1.5, 1.0, 0.192)    // 11°
+           + 0.40 * triLayer(p1 + vec2(0.29, 0.07), uSide * 0.9, 2.0, 0.646)    // 37°
+           + 0.30 * triLayer(p1 + vec2(0.05, 0.19), uSide * 0.5, 3.0, -0.332);  // -19°
+  return sh;
+}
+
+void main() {
+  // 水彩晕染：砖内的薄度 = 单砖值与连续厚度场的混合，颜色在砖内缓变并延续到邻砖
+  float fieldThin = 1.0 - texture2D(uThick, (vPlane - uThickRect.xy) * uThickRect.zw).r;
+  float thin = mix(vBrick.x, fieldThin, uWash);
+  float T = thin * 0.92 + vBrick.y;
+  float lit = vBrick.z;
+
+  vec3 col = ramp(T);
+  // 亮砖往饱和的黄绿走，不往白走
+  col = mix(col, uWarm, 0.55 * lit * smoothstep(0.25, 0.9, T));
+  col *= 1.0 + uShade * canopyShade();
+  col *= 1.0 + 0.5 * uJitGain * vJit.x;
+  col += vJit.y * vec3(0.018, 0.004, -0.014);    // 色相在黄绿和青绿之间轻微摆动
+  col += vBrick.w * vec3(0.030, 0.022, -0.010);  // 朝太阳一侧偏暖
+
+  // 纸纹：一层粗的纤维感 + 一层细颗粒，都很淡
+  float g = 0.6 * vnoise(gl_FragCoord.xy * 0.22) + 0.4 * hash(floor(gl_FragCoord.xy * 0.75));
+  col *= 1.0 + uGrain * (g - 0.5);
+
+  gl_FragColor = vec4(col * (1.0 - uMask), 1.0);
+}
+`;
+
+export const flatVert = /* glsl */ `
+void main() {
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+export const flatFrag = /* glsl */ `
+uniform vec3 uColor;
+uniform float uMask;
+void main() {
+  gl_FragColor = vec4(uColor * (1.0 - uMask), 1.0);
+}
+`;
+
+export const skyVert = /* glsl */ `
+varying vec2 vNdc;
+void main() {
+  vNdc = position.xy;
+  gl_Position = vec4(position.xy, 1.0, 1.0);
+}
+`;
+
+export const skyFrag = /* glsl */ `
+uniform vec2 uSun;
+uniform float uAspect;
+uniform float uMask;
+uniform vec3 uCore, uNear, uFar;
+varying vec2 vNdc;
+void main() {
+  float d = length((vNdc - uSun) * vec2(uAspect, 1.0));
+  vec3 col = mix(uNear, uFar, smoothstep(0.9, 3.4, d));
+  col = mix(col, uCore, exp(-d * d * 1.1));
+  // 辉光源：离太阳越近越强
+  float src = 0.45 + 0.55 * exp(-d * 0.55);
+  gl_FragColor = vec4(mix(col, col * src, uMask), 1.0);
+}
+`;
+
+export const mixFrag = /* glsl */ `
+uniform sampler2D tDiffuse;
+uniform sampler2D tBloom;
+uniform float uStrength;
+uniform vec3 uTint;
+varying vec2 vUv;
+void main() {
+  vec3 base = texture2D(tDiffuse, vUv).rgb;
+  vec3 glow = texture2D(tBloom, vUv).rgb;
+  float lum = dot(base, vec3(0.299, 0.587, 0.114));
+  // 光只往暗处漫：天空本身不过曝，缝两侧的砖边被吃掉
+  float room = 1.0 - lum;
+  // 枝条剪影几乎不吃辉光，保住画面最暗处
+  float w = room * room * (0.25 + 0.75 * smoothstep(0.06, 0.3, lum));
+  vec3 col = base + glow * uTint * uStrength * w;
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+`;
+
+export const mixVert = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
