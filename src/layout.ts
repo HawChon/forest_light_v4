@@ -17,12 +17,12 @@ export interface LayoutParams {
   clusterR: [number, number];
   /** 散边宽度，单位：砖（边长） */
   fringeBricks: number;
-  /** 台地：单个台面的半径范围（米） */
-  mesaR: [number, number];
-  /** 台地：撒点密度（越大台面越多，陡坡占比越高） */
-  mesaDensity: number;
-  /** 台地：轮廓的弯曲程度（米） */
-  terraceWarp: number;
+  /** 折面：粗三角格的边长是砖边长的几倍（整数，保证与砖的网格对齐） */
+  foldScale: number;
+  /** 折面：被抬高或压低的粗顶点所占比例 */
+  foldFraction: number;
+  /** 折面：被抬高顶点的高度下限（相对最大高度，0..1） */
+  foldMin: number;
   /** 叶簇鼓包的高度（米，归一化之前） */
   bumpAmp: number;
   /** 厚度场噪声频率（周期/米） */
@@ -38,10 +38,10 @@ export const defaultParams: LayoutParams = {
   side: 0.37,
   clusterR: [1.0, 1.8],
   fringeBricks: 3,
-  mesaR: [0.45, 0.95],
-  mesaDensity: 0.3,
-  terraceWarp: 0.3,
-  bumpAmp: 0.1,
+  foldScale: 3,
+  foldFraction: 0.11,
+  foldMin: 0.45,
+  bumpAmp: 0.03,
   thickFreq: 0.55,
   branchShadow: 0.5,
   randTiltDeg: 8,
@@ -224,8 +224,8 @@ function distToBranches(branches: Polyline[], x: number, z: number): number {
 
 export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: number): Layout {
   const rand = mulberry32(params.seed);
-  const nWarpX = makeNoise(rand);
-  const nWarpZ = makeNoise(rand);
+  makeNoise(rand); // 旧台地用过的两张噪声：留着只为不打乱后面的随机序列
+  makeNoise(rand);
   const nThick = makeNoise(rand);
   const nThick2 = makeNoise(rand);
 
@@ -253,45 +253,55 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
   }
 
-  // 3. 起伏曲面 h = 台地 + 叶簇鼓包（未归一化）
-  // 台地做成一个个孤立的小台面（或小洼地）：顶是平的，四周一圈陡坡，彼此不重叠。
-  // 陡坡因此是一团一团的，而且坡向绕着台面转一圈，不会整片朝同一个方向排队。
-  interface Mesa { x: number; z: number; r: number; w: number; amp: number; cos: number; sin: number; asp: number }
-  const mesas: Mesa[] = [];
+  // 3. 起伏曲面 h = 折面 + 叶簇鼓包（未归一化）
+  // 折面：基准面上一张粗三角网格（边长 = 砖边长的 foldScale 倍，与砖的网格对齐，
+  // 没有砖跨在折线上）。大部分粗顶点高度为 0，少数被抬高或压低；粗格内线性插值。
+  // 于是每个粗格是一整块平的斜面，格内所有砖的梯度相同，一起侧身。
   {
+    // 旧的台地生成在这里消耗过一段随机数；照原样空转掉，
+    // 好让散边、单砖抖动、随机倾斜和之前的版本逐砖一致，只有 h 变了。
     let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
     for (const c of clusters) {
       bx0 = Math.min(bx0, c.x - c.r); bx1 = Math.max(bx1, c.x + c.r);
       bz0 = Math.min(bz0, c.z - c.r); bz1 = Math.max(bz1, c.z + c.r);
     }
-    const [m0, m1] = params.mesaR;
-    const tries = Math.round(((bx1 - bx0) * (bz1 - bz0) * params.mesaDensity) / (m0 * m1));
-    for (let i = 0; i < tries; i++) {
-      const x = bx0 + rand() * (bx1 - bx0);
-      const z = bz0 + rand() * (bz1 - bz0);
-      const r = m0 + rand() * (m1 - m0);
-      const w = 0.55 + rand() * 0.45;          // 坡占半径的比例；1 = 没有平顶的锥
-      const slope = 0.9 + rand() * 0.3;
-      const rot = rand() * Math.PI;
-      const asp = 1 + rand() * 0.6;
-      // 允许相邻台面部分相叠（取较高者），并成不规则的一团
-      if (mesas.some((m) => Math.hypot(m.x - x, m.z - z) < (m.r + r) * 0.72)) continue;
-      mesas.push({ x, z, r, w, amp: slope * r * w, cos: Math.cos(rot), sin: Math.sin(rot), asp });
-    }
+    const burn = Math.round(((bx1 - bx0) * (bz1 - bz0) * 0.3) / (0.45 * 0.95)) * 7;
+    for (let i = 0; i < burn; i++) rand();
   }
-  const terraceWarp = params.terraceWarp;
-  const terrace = (x: number, z: number) => {
-    const wx = x + terraceWarp * nWarpX(x * 0.6, z * 0.6);
-    const wz = z + terraceWarp * nWarpZ(x * 0.6, z * 0.6);
-    let h = 0;
-    for (const m of mesas) {
-      const dx = wx - m.x, dz = wz - m.z;
-      const u = Math.hypot(dx * m.cos + dz * m.sin, (-dx * m.sin + dz * m.cos) * m.asp) / m.r;
-      if (u >= 1) continue;
-      const r = clamp01((1 - u) / m.w);
-      h = Math.max(h, m.amp * (0.7 * r + 0.3 * r * r * (3 - 2 * r)));
+  const sB = params.side;
+  const rowHB = (sB * Math.sqrt(3)) / 2;
+  const N = params.foldScale;
+  /** 粗顶点 (U, V) 的高度：由整数坐标和种子决定，与遍历顺序无关 */
+  const vertexH = (U: number, V: number) => {
+    const r = mulberry32((Math.imul(U, 73856093) ^ Math.imul(V, 19349663) ^ params.seed) >>> 0);
+    r();
+    if (r() >= params.foldFraction) return 0;
+    const sign = r() < 0.6 ? 1 : -1;
+    return sign * (params.foldMin + (1 - params.foldMin) * r());
+  };
+  /** 折面的高度和解析梯度（粗格内梯度是常数） */
+  const fold = (x: number, z: number): [number, number, number] => {
+    // 斜坐标：u 沿 (s, 0)，v 沿 (s/2, rowH)；砖的顶点都在整数 (u, v) 上
+    const v = z / rowHB / N;
+    const u = (x / sB - 0.5 * (z / rowHB)) / N;
+    const U = Math.floor(u), V = Math.floor(v);
+    const fu = u - U, fv = v - V;
+    let h: number, hU: number, hV: number;
+    if (fu + fv < 1) {
+      const h00 = vertexH(U, V), h10 = vertexH(U + 1, V), h01 = vertexH(U, V + 1);
+      hU = h10 - h00;
+      hV = h01 - h00;
+      h = h00 + fu * hU + fv * hV;
+    } else {
+      const h11 = vertexH(U + 1, V + 1), h10 = vertexH(U + 1, V), h01 = vertexH(U, V + 1);
+      hU = h11 - h01;
+      hV = h11 - h10;
+      h = h11 - (1 - fu) * hU - (1 - fv) * hV;
     }
-    return h;
+    // 链式法则换回 (x, z)
+    const gx = hU / (N * sB);
+    const gz = (hV - 0.5 * hU) / (N * rowHB);
+    return [h, gx, gz];
   };
   const bumps = (x: number, z: number) => {
     let b = 0;
@@ -301,7 +311,6 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
     return b * params.bumpAmp;
   };
-  const hRaw = (x: number, z: number) => terrace(x, z) + bumps(x, z);
 
   // 4. 格子：全局正三角形网格，区域内每格一块砖
   const s = params.side;
@@ -366,9 +375,11 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
           if (rKeep > p * p * 0.85) continue;
         }
 
-        const h = hRaw(cx, cz);
-        const gx = (hRaw(cx + eps, cz) - hRaw(cx - eps, cz)) / (2 * eps);
-        const gz = (hRaw(cx, cz + eps) - hRaw(cx, cz - eps)) / (2 * eps);
+        // h 和 g 来自同一个高度场：折面解析求导，鼓包有限差分
+        const [hF, gFx, gFz] = fold(cx, cz);
+        const h = hF + bumps(cx, cz);
+        const gx = gFx + (bumps(cx + eps, cz) - bumps(cx - eps, cz)) / (2 * eps);
+        const gz = gFz + (bumps(cx, cz + eps) - bumps(cx, cz - eps)) / (2 * eps);
 
         const [thick, branchShade] = thickAt(cx, cz);
 
