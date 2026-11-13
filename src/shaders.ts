@@ -14,10 +14,13 @@ uniform float uAspect;
 uniform vec2 uSun;      // 太阳的屏幕位置 (NDC)
 uniform float uTiltGain, uSunGain, uJitGain;
 
+uniform vec3 uSunDir;     // 指向太阳的世界方向（y > 0）
+uniform float uShadeTilt; // 砖只转动不抬高时，叶影随倾斜向量滑动的系数（米）
+
 varying vec4 vBrick;
 varying vec3 vJit;
 varying vec2 vPlane;
-varying vec3 vWorld;
+varying vec4 vShadeOff;   // 两层叶影各自的整块偏移（每块砖一个值）
 
 void main() {
   // 倾斜向量 t = 曲面 + 随机（风在 M2 加在这里）
@@ -53,7 +56,13 @@ void main() {
   vJit = vec3(aJit, aRand.w);                    // 第三个分量：枝条阴影
   // 片元在基准面内的位置（砖未转动时），用来连续采样厚度场
   vPlane = aCell.xy + position.xz * aCell.z * uScale;
-  vWorld = world;
+
+  // 叶影的整块偏移：砖心抬高后的位置沿太阳方向投到上方两个虚拟平面（高 0.7、1.6 米），
+  // 再加一项与倾斜向量成正比的滑动。砖内的高度差不参与投影，所以图案不会被拉长。
+  vec2 slope = uSunDir.xz / max(uSunDir.y, 0.2);
+  float lift = center.y - uY0;
+  vec2 slide = uShadeTilt * t;
+  vShadeOff = vec4((0.7 - lift) * slope + slide, (1.6 - lift) * slope + slide);
 }
 `;
 
@@ -69,11 +78,9 @@ uniform float uJitGain;
 varying vec4 vBrick;    // 单砖的：薄度、其余各项之和、倾角提亮、朝阳
 varying vec3 vJit;      // 明度抖动、色相抖动、枝条阴影
 varying vec2 vPlane;
-varying vec3 vWorld;
-uniform vec3 uSunDir;   // 指向太阳的世界方向（y > 0）
+varying vec4 vShadeOff;
 uniform float uSide;    // 砖的边长
 uniform float uShade;   // 上层叶影的明暗幅度
-uniform float uY0s;     // 树冠基准面高度
 uniform float uTime;
 uniform float uDebug;   // 1：只标出“极薄”的像素；2：标出全部砖块像素
 uniform vec3 uC5;       // “极薄”
@@ -126,11 +133,11 @@ float triLayer(vec2 p, float s, float seed, float angle) {
                + triCell(p + 0.35 * dx - 0.9 * dy, s, seed));
 }
 float canopyShade() {
-  // 沿太阳方向把片元投到上方的虚拟平面；砖转动、抬高时是从影子里穿过去的
-  vec2 slope = uSunDir.xz / max(uSunDir.y, 0.2);
+  // 砖内用未倾斜时的平面坐标，加上这块砖的整块偏移：
+  // 拱度变化时图案在每块砖上整体滑动，不变形
   vec2 drift = uTime * vec2(0.012, -0.007);
-  vec2 p1 = vWorld.xz + (uY0s + 0.7 - vWorld.y) * slope + drift;
-  vec2 p2 = vWorld.xz + (uY0s + 1.6 - vWorld.y) * slope - drift * 0.6;
+  vec2 p1 = vPlane + vShadeOff.xy + drift;
+  vec2 p2 = vPlane + vShadeOff.zw - drift * 0.6;
   // 角度取小而互不相同、和 30°/60° 无关的值；最大一套不超过砖的 2 倍
   float sh = 0.46 * triLayer(p2 + vec2(0.13, 0.41), uSide * 1.5, 1.0, 0.192)    // 11°
            + 0.40 * triLayer(p1 + vec2(0.29, 0.07), uSide * 0.9, 2.0, 0.646)    // 37°

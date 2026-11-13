@@ -112,7 +112,7 @@ const brickUniforms = {
   uShade: { value: 0.09 },
   uSunDir: { value: new THREE.Vector3(0, 1, 0) },
   uSide: { value: defaultParams.side },
-  uY0s: { value: CANOPY_Y },
+  uShadeTilt: { value: 0.25 },
   uTime: { value: 0 },
   uDebug: { value: 0 },
   uC5: { value: rgb(PALETTE.thinnest) },
@@ -270,6 +270,7 @@ gui.add(bloomPass, 'radius', 0, 1.5, 0.01).name('辉光半径');
 gui.add(brickUniforms.uWash, 'value', 0, 1, 0.01).name('晕染（片元占比）');
 gui.add(brickUniforms.uGrain, 'value', 0, 0.3, 0.005).name('纸纹');
 gui.add(brickUniforms.uShade, 'value', 0, 0.4, 0.005).name('上层叶影');
+gui.add(brickUniforms.uShadeTilt, 'value', 0, 1.5, 0.01).name('叶影随倾斜滑动');
 gui.add(brickUniforms.uTiltGain, 'value', 0, 1.5, 0.01).name('倾角提亮');
 
 // ---------- 里程碑截图（仅开发时） ----------
