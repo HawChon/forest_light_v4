@@ -75,6 +75,8 @@ uniform float uSide;    // 砖的边长
 uniform float uShade;   // 上层叶影的明暗幅度
 uniform float uY0s;     // 树冠基准面高度
 uniform float uTime;
+uniform float uDebug;   // 1：只标出“极薄”的像素；2：标出全部砖块像素
+uniform vec3 uC5;       // “极薄”
 
 vec3 ramp(float t) {
   t = clamp(t, 0.0, 1.0) * 4.0;
@@ -85,10 +87,11 @@ vec3 ramp(float t) {
   return c;
 }
 
+// 各向同性的哈希（Hoskins hash12）：对整数像素坐标也不会出条纹
 float hash(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
 }
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
@@ -144,17 +147,26 @@ void main() {
 
   vec3 col = ramp(T);
   // 亮砖往饱和的黄绿走，不往白走
-  col = mix(col, uWarm, 0.55 * lit * smoothstep(0.25, 0.9, T));
-  col *= 1.0 + uShade * canopyShade();
+  col = mix(col, uWarm, 0.4 * lit * smoothstep(0.25, 0.9, T));
+  float sh = canopyShade();
+  col *= 1.0 + uShade * sh;                      // 乘法压暗，暗部保住饱和度
+
+  // “极薄”：只有处在上层叶影的亮处、且自身有明显倾角（约 27° 起）的地方才到这一档，
+  // 让最亮的砖接上天空。拱度和乱度为 0 时 lit = 0，这一档完全消失。
+  float thinAmt = smoothstep(0.5, 0.92, lit) * smoothstep(0.04, 0.3, sh);
+  col = mix(col, uC5, 0.85 * thinAmt);
   col *= 1.0 + 0.5 * uJitGain * vJit.x;
   col += vJit.y * vec3(0.018, 0.004, -0.014);    // 色相在黄绿和青绿之间轻微摆动
   col += vBrick.w * vec3(0.030, 0.022, -0.010);  // 朝太阳一侧偏暖
 
-  // 纸纹：一层粗的纤维感 + 一层细颗粒，都很淡
-  float g = 0.6 * vnoise(gl_FragCoord.xy * 0.22) + 0.4 * hash(floor(gl_FragCoord.xy * 0.75));
+  // 纸纹：各向同性的细颗粒（1 像素和 2 像素两层），很淡
+  vec2 px = floor(gl_FragCoord.xy);
+  float g = 0.6 * hash(px) + 0.4 * hash(floor(px * 0.5) + 71.0);
   col *= 1.0 + uGrain * (g - 0.5);
 
   gl_FragColor = vec4(col * (1.0 - uMask), 1.0);
+  if (uDebug > 1.5) gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+  else if (uDebug > 0.5) gl_FragColor = thinAmt > 0.5 ? vec4(1.0, 0.0, 1.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
 }
 `;
 

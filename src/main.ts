@@ -24,9 +24,10 @@ const PALETTE = {
   sunCore: '#FFFDF2',
   skyNear: '#F4F1CF',
   skyFar: '#DFECE0',
-  // 最暗 → 透亮。最暗两级比文档原值调淡、偏暖，免得和枝条贴在一起分不开
-  brick: ['#2F4725', '#40602D', '#5A8038', '#8DB04C', '#BDD56C'],
-  warm: '#CBD868',
+  // 最暗 → 透亮。色相跟着明度走：暗部偏冷青，亮部偏暖黄
+  brick: ['#1F3A2B', '#264A36', '#4E7D3A', '#98C455', '#D6E87E'],
+  warm: '#CDE268',
+  thinnest: '#EEF5C4', // “极薄”：只给叶影亮处且有明显倾角的砖
   branch: '#16261C',
   glowTint: '#FFF1C4',
 };
@@ -107,12 +108,14 @@ const brickUniforms = {
   uWarm: { value: rgb(PALETTE.warm) },
   uTiltGain: { value: 0.8 },
   uWash: { value: 0.35 },
-  uGrain: { value: 0.03 },
+  uGrain: { value: 0.025 },
   uShade: { value: 0.14 },
   uSunDir: { value: new THREE.Vector3(0, 1, 0) },
   uSide: { value: defaultParams.side },
   uY0s: { value: CANOPY_Y },
   uTime: { value: 0 },
+  uDebug: { value: 0 },
+  uC5: { value: rgb(PALETTE.thinnest) },
   uThick: { value: null as THREE.Texture | null },
   uThickRect: { value: new THREE.Vector4() },
   uSunGain: { value: 0.32 },
@@ -274,20 +277,57 @@ gui.add(brickUniforms.uTiltGain, 'value', 0, 1.5, 0.01).name('倾角提亮');
 
 interface ShotStats { p01: number; p50: number; p99: number }
 
-async function shot(name: string, archDeg: number, chaos: number, bloom: boolean): Promise<ShotStats> {
-  const W = 1600, H = 900;
+const SHOT_W = 1600, SHOT_H = 900;
+
+/** 按给定参数渲染一帧 1600×900，拷到 2D 画布上。 */
+function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0) {
   const saved = { ...params };
   Object.assign(params, { archDeg, chaos, bloom, frozenTime: 0 });
-  setSize(W, H, 1);
+  brickUniforms.uDebug.value = debug;
+  setSize(SHOT_W, SHOT_H, 1);
   render();
-
-  const ours = document.createElement('canvas');
-  ours.width = W;
-  ours.height = H;
-  const octx = ours.getContext('2d', { willReadFrequently: true })!;
-  octx.drawImage(renderer.domElement, 0, 0);
+  const c = document.createElement('canvas');
+  c.width = SHOT_W;
+  c.height = SHOT_H;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(renderer.domElement, 0, 0);
+  brickUniforms.uDebug.value = 0;
   Object.assign(params, saved);
   fit();
+  return { canvas: c, ctx };
+}
+
+async function save(name: string, canvas: OffscreenCanvas) {
+  const blob = await canvas.convertToBlob({ type: 'image/png' });
+  await fetch(`/__shot?name=${encodeURIComponent(name)}`, { method: 'POST', body: blob });
+}
+
+/** 局部放大（最近邻），用来检查纸纹、叶影边缘这类细节。 */
+async function crop(name: string, archDeg: number, chaos: number, x: number, y: number, w: number, h: number, scale = 5) {
+  const { canvas } = renderFrame(archDeg, chaos, false);
+  const out = new OffscreenCanvas(w * scale, h * scale);
+  const ctx = out.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(canvas, x, y, w, h, 0, 0, w * scale, h * scale);
+  await save(name, out);
+}
+
+/** “极薄”一档占砖块面积的比例（按像素数）。 */
+function thinFraction(archDeg: number, chaos: number): number {
+  const count = (debug: number) => {
+    shared.uMask.value = 0;
+    const { ctx } = renderFrame(archDeg, chaos, false, debug);
+    const d = ctx.getImageData(0, 0, SHOT_W, SHOT_H).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 250 && d[i + 1] < 5 && d[i + 2] > 250) n++;
+    return n;
+  };
+  return count(1) / Math.max(1, count(2));
+}
+
+async function shot(name: string, archDeg: number, chaos: number, bloom: boolean): Promise<ShotStats> {
+  const W = SHOT_W, H = SHOT_H;
+  const { canvas: ours, ctx: octx } = renderFrame(archDeg, chaos, bloom);
 
   // 不用 <img>.decode() 和 <canvas>.toBlob()：页面在后台时它们会一直挂着
   const ref = await createImageBitmap(await (await fetch('/Materials/reference.png')).blob());
@@ -307,8 +347,7 @@ async function shot(name: string, archDeg: number, chaos: number, bloom: boolean
   ctx.fillStyle = '#fff';
   ctx.fillText(`α_max ${archDeg}°  乱度 ${chaos}  辉光 ${bloom ? '开' : '关'}`, cw + 16, 30);
 
-  const blob = await out.convertToBlob({ type: 'image/png' });
-  await fetch(`/__shot?name=${encodeURIComponent(name)}`, { method: 'POST', body: blob });
+  await save(name, out);
 
   // 灰度自检用的明度分位数
   const data = octx.getImageData(0, 0, W, H).data;
@@ -330,7 +369,7 @@ async function shot(name: string, archDeg: number, chaos: number, bloom: boolean
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, render,
+      params, layout, shot, crop, thinFraction, render,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
