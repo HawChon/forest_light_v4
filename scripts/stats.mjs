@@ -13,5 +13,5 @@ const s = layout.stats;
 console.log(
   `bricks ${s.count} | clusters ${layout.clusters.length} | branches ${layout.branches.length}\n` +
     `|g|<0.15: ${(s.flat * 100).toFixed(1)}% (目标 65-70)   |g|>0.6: ${(s.steep * 100).toFixed(1)}% (目标 20-30)\n` +
-    `gMax ${s.gMax.toFixed(2)}   hMax ${s.hMax.toFixed(2)}`,
+    `gMax ${s.gMax.toFixed(2)}   h ∈ [${s.hMin.toFixed(2)}, ${s.hMax.toFixed(2)}]   scarps ${s.scarps}`,
 );

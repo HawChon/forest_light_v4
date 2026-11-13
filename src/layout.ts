@@ -17,14 +17,18 @@ export interface LayoutParams {
   clusterR: [number, number];
   /** 散边宽度，单位：砖（边长） */
   fringeBricks: number;
-  /** 阶梯：沿基准方向切成几级 */
-  stairLevels: number;
-  /** 阶梯：走向的扭曲幅度（米） */
-  stairWarp: number;
-  /** 阶梯：坎最窄时占一级台阶长度的比例 */
-  riserMin: number;
-  /** 阶梯：薄度（1 − 噪声厚度）在这个区间内，坎从摊开过渡到最窄 */
-  steepThin: [number, number];
+  /** 陡坎：候选点的薄度下限（越高陡坎越少） */
+  scarpThin: number;
+  /** 陡坎：彼此的最小间距（米） */
+  scarpSpacing: number;
+  /** 陡坎：离树冠边界至少多远（米） */
+  scarpInset: number;
+  /** 陡坎：半宽（米），正中心坡最陡 */
+  scarpCore: number;
+  /** 陡坎：沿走向的半长（米） */
+  scarpLength: number;
+  /** 陡坎：高度差收回 0 的距离，是半宽的几倍（越大远处越平） */
+  scarpReturn: number;
   /** 叶簇鼓包的高度（米，归一化之前） */
   bumpAmp: number;
   /** 厚度场噪声频率（周期/米） */
@@ -40,10 +44,12 @@ export const defaultParams: LayoutParams = {
   side: 0.37,
   clusterR: [1.0, 1.8],
   fringeBricks: 3,
-  stairLevels: 3.5,
-  stairWarp: 0.9,
-  riserMin: 0.25,
-  steepThin: [0.35, 0.6],
+  scarpThin: 0.5,
+  scarpSpacing: 1.7,
+  scarpInset: 0.5,
+  scarpCore: 0.32,
+  scarpLength: 0.5,
+  scarpReturn: 3,
   bumpAmp: 0.0,
   thickFreq: 0.55,
   branchShadow: 0.5,
@@ -72,8 +78,11 @@ export interface LayoutStats {
   steep: number;
   /** 归一化后的最大 |g| */
   gMax: number;
-  /** 归一化后的 h 的最大值（米 / tanα） */
+  /** 归一化后 h 的最大、最小值（米 / tanα）；均值为 0 */
   hMax: number;
+  hMin: number;
+  /** 陡坎的个数 */
+  scarps: number;
 }
 
 export interface Layout {
@@ -227,7 +236,7 @@ function distToBranches(branches: Polyline[], x: number, z: number): number {
 
 export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: number): Layout {
   const rand = mulberry32(params.seed);
-  const nStair = makeNoise(rand); // 扭曲阶梯走向的低频噪声
+  makeNoise(rand); // 旧版用过的噪声：留着只为不打乱后面的随机序列
   makeNoise(rand); // 旧版用过的噪声：留着只为不打乱后面的随机序列
   const nThick = makeNoise(rand);
   const nThick2 = makeNoise(rand);
@@ -256,10 +265,19 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
   }
 
-  // 3. 起伏曲面 h = 单向阶梯 + 叶簇鼓包（未归一化）
-  // 沿基准方向 u（枝条根部 → 天空留白）h 只降不升，树冠外缘下垂。
-  // 低频噪声扭曲坐标后切成几级平滑的阶梯：台面平缓，台面之间是坎。
-  // 坎的宽度沿走向变化，由厚度场决定：叶丛薄且远离枝条处坎窄而陡，其余地方坎摊开成缓坡。
+  // 厚度场分两个分量，着色时各管各的：
+  //   噪声厚度（0..1）：低频噪声，只在“主体”和“透亮”之间调节
+  //   枝条阴影（0..1）：贴着枝条为 1，两三块砖之外衰减到 0，只有它能把砖压到暗档
+  const thickAt = (x: number, z: number): [number, number] => {
+    const dB = distToBranches(branches, x, z);
+    const f = params.thickFreq;
+    const n = nThick(x * f, z * f) + 0.45 * nThick2(x * f * 2.3, z * f * 2.3);
+    return [clamp01(0.5 + 0.62 * n), Math.exp(-dB / params.branchShadow)];
+  };
+
+  // 3. 起伏曲面 h = 一组局部陡坎 + 叶簇鼓包（未归一化）
+  // 有升有降、均值为 0。每个陡坎穿过一个薄叶团块的中心：团块一侧略高、一侧略低，
+  // 正中心坡最陡，往外高度差缓缓收回到 0。没有平顶，也没有围成环的等高线。
   {
     // 以前的高度场在这里消耗过一段随机数；照原样空转掉，
     // 好让散边、单砖抖动、随机倾斜和之前的版本逐砖一致，只有 h 变了。
@@ -271,30 +289,57 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     const burn = Math.round(((bx1 - bx0) * (bz1 - bz0) * 0.3) / (0.45 * 0.95)) * 7;
     for (let i = 0; i < burn; i++) rand();
   }
-  const uLen = Math.hypot(end[0] - start[0], end[1] - start[1]);
-  const ux = (end[0] - start[0]) / uLen, uz = (end[1] - start[1]) / uLen;
-  let cMin = Infinity, cMax = -Infinity;
-  for (const c of clusters) {
-    const cc = (c.x - start[0]) * ux + (c.z - start[1]) * uz;
-    cMin = Math.min(cMin, cc - c.r);
-    cMax = Math.max(cMax, cc + c.r);
-  }
   const smooth01 = (lo: number, hi: number, x: number) => {
     const t = clamp01((x - lo) / (hi - lo));
     return t * t * (3 - 2 * t);
   };
-  const stair = (x: number, z: number) => {
-    // 扭曲幅度 × 噪声梯度 < 1，保证沿 u 仍然单调
-    const c = (x - start[0]) * ux + (z - start[1]) * uz + params.stairWarp * nStair(x * 0.3, z * 0.3);
-    const v = ((c - cMin) / (cMax - cMin)) * params.stairLevels;
-    const k = Math.floor(v);
-    // 陡度：只有叶丛薄、且离枝条远的地方才允许坎收窄
-    const [tn, tb] = thickAt(x, z);
-    const steep = smooth01(params.steepThin[0], params.steepThin[1], 1 - tn) * (1 - smooth01(0.08, 0.45, tb));
-    const w = 1 + (params.riserMin - 1) * steep;          // 坎占一级台阶长度的比例
-    const r = clamp01((v - k - 0.5) / w + 0.5);
-    const sStep = r * r * r * (r * (r * 6 - 15) + 10);    // 两端一、二阶导数都为 0，h 处处平滑
-    return -(k + sStep);
+  interface Scarp { x: number; z: number; cos: number; sin: number; rc: number; rho: number; R: number; amp: number; bend: number }
+  const scarps: Scarp[] = [];
+  {
+    // 候选点：树冠内部、叶丛薄且远离枝条的地方。按薄度从高到低贪心选取，彼此保持间距。
+    const cands: { x: number; z: number; sc: number }[] = [];
+    let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
+    for (const c of clusters) {
+      bx0 = Math.min(bx0, c.x - c.r); bx1 = Math.max(bx1, c.x + c.r);
+      bz0 = Math.min(bz0, c.z - c.r); bz1 = Math.max(bz1, c.z + c.r);
+    }
+    const step = 0.2;
+    for (let z = bz0; z <= bz1; z += step) {
+      for (let x = bx0; x <= bx1; x += step) {
+        let d = Infinity;
+        for (const c of clusters) d = Math.min(d, Math.hypot(x - c.x, z - c.z) - c.r);
+        if (d > -params.scarpInset) continue;
+        const [tn, tbr] = thickAt(x, z);
+        const sc = (1 - tn) * (1 - smooth01(0.08, 0.45, tbr));
+        if (sc >= params.scarpThin) cands.push({ x, z, sc });
+      }
+    }
+    cands.sort((p, q) => q.sc - p.sc);
+    for (const c of cands) {
+      if (scarps.some((q) => Math.hypot(q.x - c.x, q.z - c.z) < params.scarpSpacing)) continue;
+      // 每个陡坎自己的随机数由位置决定，不动主随机序列
+      const r = mulberry32((Math.imul(Math.round(c.x * 50), 73856093) ^ Math.imul(Math.round(c.z * 50), 19349663) ^ params.seed) >>> 0);
+      r();
+      const ang = r() * Math.PI * 2;
+      const rc = params.scarpCore * (0.8 + 0.4 * r());     // 陡坎半宽：正中心坡最陡
+      const rho = params.scarpLength * (0.75 + 0.5 * r()); // 沿走向的半长
+      scarps.push({
+        x: c.x, z: c.z, cos: Math.cos(ang), sin: Math.sin(ang),
+        rc, rho, R: rc * params.scarpReturn, amp: rc, bend: (r() - 0.5) * 0.6,
+      });
+    }
+  }
+  const scarpH = (x: number, z: number) => {
+    let h = 0;
+    for (const q of scarps) {
+      const dx = x - q.x, dz = z - q.z;
+      const eta = -dx * q.sin + dz * q.cos;               // 沿陡坎走向
+      const xi = dx * q.cos + dz * q.sin + q.bend * eta * eta; // 垂直走向，带一点弯
+      const along = Math.exp(-Math.pow(eta / q.rho, 4));  // 走向上的范围：一团，不是一条带子
+      const back = Math.exp(-(xi / q.R) * (xi / q.R));    // 高度差在远处缓缓收回 0
+      h += q.amp * Math.tanh(xi / q.rc) * along * back;   // 中心坡度 = amp / rc = 1
+    }
+    return h;
   };
   const bumps = (x: number, z: number) => {
     let b = 0;
@@ -304,7 +349,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
     return b * params.bumpAmp;
   };
-  const hRaw = (x: number, z: number) => stair(x, z) + bumps(x, z);
+  const hRaw = (x: number, z: number) => scarpH(x, z) + bumps(x, z);
 
   // 4. 格子：全局正三角形网格，区域内每格一块砖
   const s = params.side;
@@ -320,15 +365,6 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   const j0 = Math.floor(minZ / rowH), j1 = Math.ceil(maxZ / rowH);
   const k0 = Math.floor(minX / s) - 1, k1 = Math.ceil(maxX / s) + 1;
 
-  // 厚度场分两个分量，着色时各管各的：
-  //   噪声厚度（0..1）：低频噪声，只在“主体”和“透亮”之间调节
-  //   枝条阴影（0..1）：贴着枝条为 1，两三块砖之外衰减到 0，只有它能把砖压到暗档
-  const thickAt = (x: number, z: number): [number, number] => {
-    const dB = distToBranches(branches, x, z);
-    const f = params.thickFreq;
-    const n = nThick(x * f, z * f) + 0.45 * nThick2(x * f * 2.3, z * f * 2.3);
-    return [clamp01(0.5 + 0.62 * n), Math.exp(-dB / params.branchShadow)];
-  };
   // 同一张厚度场烘成贴图（R：噪声厚度，G：枝条阴影），给片元着色器在砖内连续采样
   const TEX = 192;
   const thickData = new Uint8Array(TEX * TEX * 2);
@@ -386,20 +422,21 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
   }
 
-  // 5. 归一化：|g| 的第 95 百分位 = 1，h 的最小值 = 0（砖只往上抬）
+  // 5. 归一化：|g| 的第 95 百分位 = 1，h 的均值 = 0（有升有降，树冠整体不位移）
   const count = cell.length / 4;
   const mags = new Float64Array(count);
-  let hMin = Infinity;
+  let hSum = 0;
   for (let i = 0; i < count; i++) {
     mags[i] = Math.hypot(surfRaw[i * 3 + 1], surfRaw[i * 3 + 2]);
-    hMin = Math.min(hMin, surfRaw[i * 3]);
+    hSum += surfRaw[i * 3];
   }
   const sorted = Array.from(mags).sort((a, b) => a - b);
   const p95 = sorted[Math.min(count - 1, Math.floor(count * 0.95))] || 1;
   const surf = new Float32Array(count * 3);
-  let flat = 0, steep = 0, gMax = 0, hMax = 0;
+  const hMean = hSum / Math.max(1, count);
+  let flat = 0, steep = 0, gMax = 0, hMax = -Infinity, hMin = Infinity;
   for (let i = 0; i < count; i++) {
-    surf[i * 3] = (surfRaw[i * 3] - hMin) / p95;
+    surf[i * 3] = (surfRaw[i * 3] - hMean) / p95;
     surf[i * 3 + 1] = surfRaw[i * 3 + 1] / p95;
     surf[i * 3 + 2] = surfRaw[i * 3 + 2] / p95;
     const g = mags[i] / p95;
@@ -407,6 +444,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     if (g > 0.6) steep++;
     gMax = Math.max(gMax, g);
     hMax = Math.max(hMax, surf[i * 3]);
+    hMin = Math.min(hMin, surf[i * 3]);
   }
 
   return {
@@ -419,6 +457,6 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     branches,
     clusters,
     thickTex: { data: thickData, size: TEX, minX, minZ, maxX, maxZ },
-    stats: { count, flat: flat / count, steep: steep / count, gMax, hMax },
+    stats: { count, flat: flat / count, steep: steep / count, gMax, hMax, hMin, scarps: scarps.length },
   };
 }

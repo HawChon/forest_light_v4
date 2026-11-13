@@ -190,8 +190,12 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
     fragmentShader: S.flatFrag,
     uniforms: { ...shared, uColor: { value: rgb(PALETTE.branch) } },
     side: THREE.DoubleSide,
+    // 枝条离镜头更近，永远画在砖块前面：高度场有升有降之后，
+    // 下沉的砖可能低于枝条所在的平面，不能让它们盖住枝条
+    depthTest: false,
   });
   const mesh = new THREE.Mesh(ribbonGeometry(layout.branches, BRANCH_Y), mat);
+  mesh.renderOrder = 10;
   mesh.frustumCulled = false;
   scene.add(mesh);
 }
