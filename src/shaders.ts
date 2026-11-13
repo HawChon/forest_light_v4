@@ -8,6 +8,7 @@ attribute vec2 aJit;    // 明度抖动、色相抖动
 
 uniform float uArch;    // a = tan(alpha_max)
 uniform float uChaos;   // c_rand
+uniform float uChaosSlope; // 随机倾斜随坡度放大的系数
 uniform float uY0;
 uniform float uScale;   // 砖放大约 0.5%，盖住共面时的发丝缝
 uniform float uAspect;
@@ -24,7 +25,10 @@ varying vec4 vShadeOff;   // 两层叶影各自的整块偏移（每块砖一个
 
 void main() {
   // 倾斜向量 t = 曲面 + 随机（风在 M2 加在这里）
-  vec2 t = -uArch * aSurf.yz + uChaos * aRand.xy;
+  // 乱度随坡度变化：平坦处几乎不动（0.2），陡坡上把倾斜方向散开。
+  // 拱度为 0 时只剩 0.2 倍的随机倾斜（不到 1°），仍然闭合。
+  float slopeMag = uArch * length(aSurf.yz);
+  vec2 t = -uArch * aSurf.yz + uChaos * aRand.xy * (0.2 + uChaosSlope * slopeMag);
   vec3 ni = normalize(vec3(t.x, 1.0, t.y));
 
   // 把 n=(0,1,0) 转到 ni 的旋转（Rodrigues），转轴 n × ni
@@ -155,8 +159,9 @@ void main() {
   // 色阶位置 T：0 最暗、0.25 厚、0.5 主体、0.75 亮、1 透亮。
   // 噪声厚度、倾角、朝阳只在“主体”以上调节（下限 0.5）；
   // 只有枝条阴影能把砖压进“厚”和“最暗”，离开枝条两三块砖就退回主体。
-  float T = max(0.5, 0.5 + 0.42 * thin + vBrick.y);
-  T *= 1.0 - 0.88 * smoothstep(0.05, 0.95, branch);
+  // 倾角大的砖至少升到“亮”和“透亮”之间：裂开的地方砖和缝一起亮
+  float T = max(0.5 + 0.36 * lit, 0.5 + 0.42 * thin + vBrick.y);
+  T *= 1.0 - 0.88 * smoothstep(0.05, 0.95, branch) * (1.0 - 0.8 * lit);
 
   vec3 col = ramp(T);
   col = mix(col, uWarm, 0.25 * lit * smoothstep(0.5, 1.0, T));

@@ -17,12 +17,14 @@ export interface LayoutParams {
   clusterR: [number, number];
   /** 散边宽度，单位：砖（边长） */
   fringeBricks: number;
-  /** 折面：粗三角格的边长是砖边长的几倍（整数，保证与砖的网格对齐） */
-  foldScale: number;
-  /** 折面：被抬高或压低的粗顶点所占比例 */
-  foldFraction: number;
-  /** 折面：被抬高顶点的高度下限（相对最大高度，0..1） */
-  foldMin: number;
+  /** 阶梯：沿基准方向切成几级 */
+  stairLevels: number;
+  /** 阶梯：走向的扭曲幅度（米） */
+  stairWarp: number;
+  /** 阶梯：坎最窄时占一级台阶长度的比例 */
+  riserMin: number;
+  /** 阶梯：薄度（1 − 噪声厚度）在这个区间内，坎从摊开过渡到最窄 */
+  steepThin: [number, number];
   /** 叶簇鼓包的高度（米，归一化之前） */
   bumpAmp: number;
   /** 厚度场噪声频率（周期/米） */
@@ -38,10 +40,11 @@ export const defaultParams: LayoutParams = {
   side: 0.37,
   clusterR: [1.0, 1.8],
   fringeBricks: 3,
-  foldScale: 3,
-  foldFraction: 0.11,
-  foldMin: 0.45,
-  bumpAmp: 0.03,
+  stairLevels: 3.5,
+  stairWarp: 0.9,
+  riserMin: 0.25,
+  steepThin: [0.35, 0.6],
+  bumpAmp: 0.0,
   thickFreq: 0.55,
   branchShadow: 0.5,
   randTiltDeg: 8,
@@ -224,8 +227,8 @@ function distToBranches(branches: Polyline[], x: number, z: number): number {
 
 export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: number): Layout {
   const rand = mulberry32(params.seed);
-  makeNoise(rand); // 旧台地用过的两张噪声：留着只为不打乱后面的随机序列
-  makeNoise(rand);
+  const nStair = makeNoise(rand); // 扭曲阶梯走向的低频噪声
+  makeNoise(rand); // 旧版用过的噪声：留着只为不打乱后面的随机序列
   const nThick = makeNoise(rand);
   const nThick2 = makeNoise(rand);
 
@@ -253,12 +256,12 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
   }
 
-  // 3. 起伏曲面 h = 折面 + 叶簇鼓包（未归一化）
-  // 折面：基准面上一张粗三角网格（边长 = 砖边长的 foldScale 倍，与砖的网格对齐，
-  // 没有砖跨在折线上）。大部分粗顶点高度为 0，少数被抬高或压低；粗格内线性插值。
-  // 于是每个粗格是一整块平的斜面，格内所有砖的梯度相同，一起侧身。
+  // 3. 起伏曲面 h = 单向阶梯 + 叶簇鼓包（未归一化）
+  // 沿基准方向 u（枝条根部 → 天空留白）h 只降不升，树冠外缘下垂。
+  // 低频噪声扭曲坐标后切成几级平滑的阶梯：台面平缓，台面之间是坎。
+  // 坎的宽度沿走向变化，由厚度场决定：叶丛薄且远离枝条处坎窄而陡，其余地方坎摊开成缓坡。
   {
-    // 旧的台地生成在这里消耗过一段随机数；照原样空转掉，
+    // 以前的高度场在这里消耗过一段随机数；照原样空转掉，
     // 好让散边、单砖抖动、随机倾斜和之前的版本逐砖一致，只有 h 变了。
     let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
     for (const c of clusters) {
@@ -268,40 +271,30 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     const burn = Math.round(((bx1 - bx0) * (bz1 - bz0) * 0.3) / (0.45 * 0.95)) * 7;
     for (let i = 0; i < burn; i++) rand();
   }
-  const sB = params.side;
-  const rowHB = (sB * Math.sqrt(3)) / 2;
-  const N = params.foldScale;
-  /** 粗顶点 (U, V) 的高度：由整数坐标和种子决定，与遍历顺序无关 */
-  const vertexH = (U: number, V: number) => {
-    const r = mulberry32((Math.imul(U, 73856093) ^ Math.imul(V, 19349663) ^ params.seed) >>> 0);
-    r();
-    if (r() >= params.foldFraction) return 0;
-    const sign = r() < 0.6 ? 1 : -1;
-    return sign * (params.foldMin + (1 - params.foldMin) * r());
+  const uLen = Math.hypot(end[0] - start[0], end[1] - start[1]);
+  const ux = (end[0] - start[0]) / uLen, uz = (end[1] - start[1]) / uLen;
+  let cMin = Infinity, cMax = -Infinity;
+  for (const c of clusters) {
+    const cc = (c.x - start[0]) * ux + (c.z - start[1]) * uz;
+    cMin = Math.min(cMin, cc - c.r);
+    cMax = Math.max(cMax, cc + c.r);
+  }
+  const smooth01 = (lo: number, hi: number, x: number) => {
+    const t = clamp01((x - lo) / (hi - lo));
+    return t * t * (3 - 2 * t);
   };
-  /** 折面的高度和解析梯度（粗格内梯度是常数） */
-  const fold = (x: number, z: number): [number, number, number] => {
-    // 斜坐标：u 沿 (s, 0)，v 沿 (s/2, rowH)；砖的顶点都在整数 (u, v) 上
-    const v = z / rowHB / N;
-    const u = (x / sB - 0.5 * (z / rowHB)) / N;
-    const U = Math.floor(u), V = Math.floor(v);
-    const fu = u - U, fv = v - V;
-    let h: number, hU: number, hV: number;
-    if (fu + fv < 1) {
-      const h00 = vertexH(U, V), h10 = vertexH(U + 1, V), h01 = vertexH(U, V + 1);
-      hU = h10 - h00;
-      hV = h01 - h00;
-      h = h00 + fu * hU + fv * hV;
-    } else {
-      const h11 = vertexH(U + 1, V + 1), h10 = vertexH(U + 1, V), h01 = vertexH(U, V + 1);
-      hU = h11 - h01;
-      hV = h11 - h10;
-      h = h11 - (1 - fu) * hU - (1 - fv) * hV;
-    }
-    // 链式法则换回 (x, z)
-    const gx = hU / (N * sB);
-    const gz = (hV - 0.5 * hU) / (N * rowHB);
-    return [h, gx, gz];
+  const stair = (x: number, z: number) => {
+    // 扭曲幅度 × 噪声梯度 < 1，保证沿 u 仍然单调
+    const c = (x - start[0]) * ux + (z - start[1]) * uz + params.stairWarp * nStair(x * 0.3, z * 0.3);
+    const v = ((c - cMin) / (cMax - cMin)) * params.stairLevels;
+    const k = Math.floor(v);
+    // 陡度：只有叶丛薄、且离枝条远的地方才允许坎收窄
+    const [tn, tb] = thickAt(x, z);
+    const steep = smooth01(params.steepThin[0], params.steepThin[1], 1 - tn) * (1 - smooth01(0.08, 0.45, tb));
+    const w = 1 + (params.riserMin - 1) * steep;          // 坎占一级台阶长度的比例
+    const r = clamp01((v - k - 0.5) / w + 0.5);
+    const sStep = r * r * r * (r * (r * 6 - 15) + 10);    // 两端一、二阶导数都为 0，h 处处平滑
+    return -(k + sStep);
   };
   const bumps = (x: number, z: number) => {
     let b = 0;
@@ -311,6 +304,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
     return b * params.bumpAmp;
   };
+  const hRaw = (x: number, z: number) => stair(x, z) + bumps(x, z);
 
   // 4. 格子：全局正三角形网格，区域内每格一块砖
   const s = params.side;
@@ -375,11 +369,10 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
           if (rKeep > p * p * 0.85) continue;
         }
 
-        // h 和 g 来自同一个高度场：折面解析求导，鼓包有限差分
-        const [hF, gFx, gFz] = fold(cx, cz);
-        const h = hF + bumps(cx, cz);
-        const gx = gFx + (bumps(cx + eps, cz) - bumps(cx - eps, cz)) / (2 * eps);
-        const gz = gFz + (bumps(cx, cz + eps) - bumps(cx, cz - eps)) / (2 * eps);
+        // g 是最终 h 的梯度（中心差分）
+        const h = hRaw(cx, cz);
+        const gx = (hRaw(cx + eps, cz) - hRaw(cx - eps, cz)) / (2 * eps);
+        const gz = (hRaw(cx, cz + eps) - hRaw(cx, cz - eps)) / (2 * eps);
 
         const [thick, branchShade] = thickAt(cx, cz);
 

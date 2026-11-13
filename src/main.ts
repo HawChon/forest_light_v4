@@ -98,6 +98,7 @@ const brickUniforms = {
   ...shared,
   uArch: { value: 0 },
   uChaos: { value: 1 },
+  uChaosSlope: { value: 10 },
   uY0: { value: CANOPY_Y },
   uScale: { value: 1.005 },
   uC0: { value: rgb(PALETTE.brick[0]) },
@@ -106,7 +107,7 @@ const brickUniforms = {
   uC3: { value: rgb(PALETTE.brick[3]) },
   uC4: { value: rgb(PALETTE.brick[4]) },
   uWarm: { value: rgb(PALETTE.warm) },
-  uTiltGain: { value: 0.3 },
+  uTiltGain: { value: 0.45 },
   uWash: { value: 0.35 },
   uGrain: { value: 0.025 },
   uShade: { value: 0.09 },
@@ -264,6 +265,7 @@ renderer.setAnimationLoop(render);
 const gui = new GUI({ title: 'M0' });
 gui.add(params, 'archDeg', 0, 60, 0.5).name('拱度 α_max (°)').listen();
 gui.add(params, 'chaos', 0, 2, 0.01).name('乱度 c_rand').listen();
+gui.add(brickUniforms.uChaosSlope, 'value', 0, 25, 0.5).name('乱度随坡度');
 gui.add(params, 'bloom').name('辉光').listen();
 gui.add(params, 'bloomStrength', 0, 2, 0.01).name('辉光强度');
 gui.add(bloomPass, 'radius', 0, 1.5, 0.01).name('辉光半径');
