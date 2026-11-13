@@ -7,10 +7,19 @@
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #dfece0; }
       canvas#stage { display: block; width: 100vw; height: 100vh; }
+      #flatten {
+        position: fixed; left: 28px; bottom: 26px; padding: 9px 20px;
+        font: 14px/1 system-ui, "Microsoft YaHei", sans-serif; letter-spacing: 0.08em; color: #2f4a2a;
+        background: rgba(255, 253, 242, 0.55); border: 1px solid rgba(47, 74, 42, 0.35); border-radius: 999px;
+        backdrop-filter: blur(6px); cursor: pointer; transition: background 0.2s, opacity 0.3s;
+      }
+      #flatten:hover { background: rgba(255, 253, 242, 0.85); }
+      #flatten:disabled { opacity: 0.45; cursor: default; }
     </style>
   </head>
   <body>
     <canvas id="stage"></canvas>
+    <button id="flatten" type="button">铺平 / 释放</button>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

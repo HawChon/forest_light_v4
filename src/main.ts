@@ -61,7 +61,10 @@ camera.position.set(0, CAM.height, 0);
 }
 
 const scene = new THREE.Scene();
-const sunNdc = new THREE.Vector2(-0.92, -1.08); // 左下角，画面外一点
+// 太阳的两个候选位置：画面外一点（默认）、留白里面
+const SUN_OUT: [number, number] = [-0.92, -1.08];
+const SUN_IN: [number, number] = [-0.7, -0.58];
+const sunNdc = new THREE.Vector2(...SUN_OUT);
 const shared = {
   uMask: { value: 0 },
   uSun: { value: sunNdc },
@@ -91,7 +94,20 @@ const shared = {
 
 // ---------- 砖块 ----------
 
-const layout = buildLayout(defaultParams, CAM, CANOPY_Y - CAM.height);
+// 可用 ?side=0.26 临时改砖的大小做对比（陡坎的尺寸按同样比例缩放）
+const SIDE = Number(query.get('side') ?? defaultParams.side);
+const kSide = SIDE / defaultParams.side;
+const layout = buildLayout(
+  {
+    ...defaultParams,
+    side: SIDE,
+    scarpSpacing: defaultParams.scarpSpacing * kSide,
+    scarpCore: defaultParams.scarpCore * kSide,
+    scarpLength: defaultParams.scarpLength * kSide,
+  },
+  CAM,
+  CANOPY_Y - CAM.height,
+);
 console.info('[layout]', layout.stats);
 
 const brickUniforms = {
@@ -112,7 +128,7 @@ const brickUniforms = {
   uGrain: { value: 0.025 },
   uShade: { value: 0.09 },
   uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-  uSide: { value: defaultParams.side },
+  uSide: { value: SIDE },
   uShadeTilt: { value: 0.25 },
   uTime: { value: 0 },
   uDebug: { value: 0 },
@@ -262,11 +278,51 @@ function fit() {
 }
 window.addEventListener('resize', fit);
 fit();
-renderer.setAnimationLoop(render);
 
 // ---------- 调试面板 ----------
 
-const gui = new GUI({ title: 'M0' });
+// ---------- 铺平 / 释放 ----------
+// 把拱度和乱度一起缓动到 0，停一会儿，再缓动回原值（M2 加上风以后，风也一起）。
+
+const flatten = { active: false, t0: 0, arch: 0, chaos: 0 };
+const FLAT_DOWN = 1.6, FLAT_HOLD = 1.6, FLAT_UP = 2.2;
+const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const flatBtn = document.getElementById('flatten') as HTMLButtonElement | null;
+
+function startFlatten() {
+  if (flatten.active) return;
+  Object.assign(flatten, { active: true, t0: performance.now() / 1000, arch: params.archDeg, chaos: params.chaos });
+  if (flatBtn) flatBtn.disabled = true;
+}
+function stepFlatten() {
+  if (!flatten.active) return;
+  const t = performance.now() / 1000 - flatten.t0;
+  let k: number; // 1 = 原值，0 = 铺平
+  if (t < FLAT_DOWN) k = 1 - ease(t / FLAT_DOWN);
+  else if (t < FLAT_DOWN + FLAT_HOLD) k = 0;
+  else if (t < FLAT_DOWN + FLAT_HOLD + FLAT_UP) k = ease((t - FLAT_DOWN - FLAT_HOLD) / FLAT_UP);
+  else {
+    k = 1;
+    flatten.active = false;
+    if (flatBtn) flatBtn.disabled = false;
+  }
+  params.archDeg = flatten.arch * k;
+  params.chaos = flatten.chaos * k;
+}
+flatBtn?.addEventListener('click', startFlatten);
+renderer.setAnimationLoop(() => {
+  stepFlatten();
+  render();
+});
+
+const sunCtl = {
+  inside: false,
+  apply() { sunNdc.set(...(sunCtl.inside ? SUN_IN : SUN_OUT)); },
+};
+
+const gui = new GUI({ title: 'M1' });
+gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
+gui.add(sunCtl, 'inside').name('太阳在留白里').onChange(sunCtl.apply);
 gui.add(params, 'archDeg', 0, 60, 0.5).name('拱度 α_max (°)').listen();
 gui.add(params, 'chaos', 0, 2, 0.01).name('乱度 c_rand').listen();
 gui.add(brickUniforms.uChaosSlope, 'value', 0, 25, 0.5).name('乱度随坡度');
@@ -287,8 +343,10 @@ interface ShotStats { p01: number; p50: number; p99: number }
 const SHOT_W = 1600, SHOT_H = 900;
 
 /** 按给定参数渲染一帧 1600×900，拷到 2D 画布上。 */
-function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0) {
+function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0, sun: [number, number] = SUN_OUT) {
   const saved = { ...params };
+  const savedSun = sunNdc.clone();
+  sunNdc.set(...sun);
   Object.assign(params, { archDeg, chaos, bloom, frozenTime: 0 });
   brickUniforms.uDebug.value = debug;
   setSize(SHOT_W, SHOT_H, 1);
@@ -299,6 +357,7 @@ function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0) 
   const ctx = c.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(renderer.domElement, 0, 0);
   brickUniforms.uDebug.value = 0;
+  sunNdc.copy(savedSun);
   Object.assign(params, saved);
   fit();
   return { canvas: c, ctx };
@@ -332,9 +391,9 @@ function thinFraction(archDeg: number, chaos: number): number {
   return count(1) / Math.max(1, count(2));
 }
 
-async function shot(name: string, archDeg: number, chaos: number, bloom: boolean): Promise<ShotStats> {
+async function shot(name: string, archDeg: number, chaos: number, bloom: boolean, sunInside = false): Promise<ShotStats> {
   const W = SHOT_W, H = SHOT_H;
-  const { canvas: ours, ctx: octx } = renderFrame(archDeg, chaos, bloom);
+  const { canvas: ours, ctx: octx } = renderFrame(archDeg, chaos, bloom, 0, sunInside ? SUN_IN : SUN_OUT);
 
   // 不用 <img>.decode() 和 <canvas>.toBlob()：页面在后台时它们会一直挂着
   const ref = await createImageBitmap(await (await fetch('/Materials/reference.png')).blob());

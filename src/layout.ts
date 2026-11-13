@@ -37,14 +37,20 @@ export interface LayoutParams {
   branchShadow: number;
   /** 随机倾斜的最大角度（度） */
   randTiltDeg: number;
+  /** 主枝：每根是 [起点 NDC x, y, 终点 NDC x, y, 根部半宽（米）] */
+  mains: [number, number, number, number, number][];
+  /** 天空留白的边界：屏幕上从 A 到 B 的一条线（NDC），左下一侧是天空 */
+  skyLine: [number, number, number, number];
+  /** 只生成镜头视锥内的砖，外加这么多余量（NDC） */
+  frameMargin: number;
 }
 
 export const defaultParams: LayoutParams = {
   seed: 20261111,
   side: 0.37,
   clusterR: [1.0, 1.8],
-  fringeBricks: 3,
-  scarpThin: 0.5,
+  fringeBricks: 4,
+  scarpThin: 0.25,
   scarpSpacing: 1.7,
   scarpInset: 0.5,
   scarpCore: 0.32,
@@ -54,6 +60,14 @@ export const defaultParams: LayoutParams = {
   thickFreq: 0.55,
   branchShadow: 0.5,
   randTiltDeg: 8,
+  mains: [
+    [1.25, 1.3, -0.85, 0.62, 0.17],
+    [1.25, 0.95, -0.6, 0.0, 0.2],
+    [1.25, 0.5, 0.0, -0.6, 0.17],
+    [1.3, 0.0, 0.6, -0.88, 0.13],
+  ],
+  skyLine: [-1.0, 0.38, 0.22, -1.0],
+  frameMargin: 0.3,
 };
 
 export interface BranchPoint {
@@ -171,14 +185,30 @@ export function ndcToPlane(cam: CameraSpec, dy: number, nx: number, ny: number):
   return [dx * t, dz * t];
 }
 
+/** 高度差为 dy 的水平面上一点 (x, z) 在屏幕上的 NDC 坐标。 */
+export function planeToNdc(cam: CameraSpec, dy: number, x: number, z: number): [number, number] {
+  const p = (cam.pitchDeg * Math.PI) / 180;
+  const tv = Math.tan((cam.fovYDeg * Math.PI) / 360);
+  const depth = dy * Math.sin(p) - z * Math.cos(p);
+  if (depth <= 1e-3) return [Infinity, Infinity];
+  return [x / (depth * tv * cam.aspect), (dy * Math.cos(p) + z * Math.sin(p)) / (depth * tv)];
+}
+
 // ---------- 枝条 ----------
 
-function growBranches(rand: () => number, start: [number, number], end: [number, number]): Polyline[] {
+function growBranches(
+  rand: () => number,
+  start: [number, number],
+  end: [number, number],
+  w0: number,
+  /** 伸进天空留白多深（米，正数表示已经越界） */
+  over: (x: number, z: number) => number,
+): Polyline[] {
   const out: Polyline[] = [];
   const grow = (x: number, z: number, ang: number, len: number, w0: number, level: number) => {
     const n = Math.max(8, Math.round(len / 0.2));
     const step = len / n;
-    const bend = (rand() - 0.5) * 0.7;
+    const bend = (rand() - 0.5) * (level === 0 ? 0.7 : 1.1);
     const pts: Polyline = [];
     const angs: number[] = [];
     let a = ang;
@@ -186,33 +216,40 @@ function growBranches(rand: () => number, start: [number, number], end: [number,
     for (let i = 0; i <= n; i++) {
       const t = i / n;
       // 粗细：整体收细，叠一点起伏；末级收成细枝
-      const taper = level === 2 ? 1 - 0.93 * t : 1 - 0.62 * t;
+      const taper = level === 2 ? 1 - 0.93 * t : 1 - 0.72 * t;
       const w = w0 * taper * (1 + 0.1 * Math.sin(t * 9 + level * 2.1));
       pts.push({ x, z, w });
       angs.push(a);
-      wob = wob * 0.7 + (rand() - 0.5) * 0.09;
+      // 伸进留白就停，末端几节收尖
+      if (i > 2 && over(x, z) > 0.25) {
+        const m = pts.length - 1;
+        for (let q = Math.max(0, m - 4); q <= m; q++) pts[q].w *= Math.max(0.12, (m - q) / 5);
+        break;
+      }
+      wob = wob * 0.7 + (rand() - 0.5) * 0.13;
       // 弯曲 + 抖动，再轻轻拉回原方向，免得整根枝条拐跑
       a += bend / n + wob + (ang + bend * t - a) * 0.12;
       x += Math.cos(a) * step;
       z += Math.sin(a) * step;
     }
     out.push(pts);
-    if (level >= 2) return;
+    const n2 = pts.length - 1;
+    if (level >= 2 || n2 < 6) return;
     const kids = level === 0 ? 3 : 2;
     let sideSign = rand() < 0.5 ? 1 : -1;
     for (let k = 0; k < kids; k++) {
       const t = 0.22 + ((k + 0.25 + rand() * 0.5) / kids) * 0.62;
-      const i = Math.min(n - 1, Math.round(t * n));
+      const i = Math.min(n2 - 1, Math.round(t * n));
       const p = pts[i];
       const ca = angs[i] + sideSign * (0.5 + rand() * 0.4);
       const cl = len * (0.42 + rand() * 0.16) * (level === 0 ? 1 : 0.9);
-      grow(p.x, p.z, ca, cl, p.w * 0.62, level + 1);
+      grow(p.x, p.z, ca, cl, p.w * 0.58, level + 1);
       sideSign = -sideSign;
     }
   };
   const ang = Math.atan2(end[1] - start[1], end[0] - start[0]);
   const len = Math.hypot(end[0] - start[0], end[1] - start[1]);
-  grow(start[0], start[1], ang, len, 0.2, 0);
+  grow(start[0], start[1], ang, len, w0, 0);
   return out;
 }
 
@@ -236,17 +273,32 @@ function distToBranches(branches: Polyline[], x: number, z: number): number {
 
 export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: number): Layout {
   const rand = mulberry32(params.seed);
-  makeNoise(rand); // 旧版用过的噪声：留着只为不打乱后面的随机序列
-  makeNoise(rand); // 旧版用过的噪声：留着只为不打乱后面的随机序列
   const nThick = makeNoise(rand);
   const nThick2 = makeNoise(rand);
+  const nEdge = makeNoise(rand);
 
-  // 1. 枝条：从画面右上方伸入，指向左下
-  const start = ndcToPlane(cam, canopyDy, 1.12, 0.78);
-  const end = ndcToPlane(cam, canopyDy, -0.42, -0.5);
-  const branches = growBranches(rand, start, end);
+  // 天空留白：屏幕上的一条线映到基准面上仍是直线。sky(x,z) > 0 表示在留白一侧（米）。
+  const [ax, az] = ndcToPlane(cam, canopyDy, params.skyLine[0], params.skyLine[1]);
+  const [bx, bz] = ndcToPlane(cam, canopyDy, params.skyLine[2], params.skyLine[3]);
+  const ll = Math.hypot(bx - ax, bz - az);
+  // 法向指向留白（左下）一侧；边界线用低频噪声弯一弯，不是一刀直线
+  let lnx = (bz - az) / ll, lnz = -(bx - ax) / ll;
+  {
+    const [sx, sz] = ndcToPlane(cam, canopyDy, -0.95, -0.95);
+    if ((sx - ax) * lnx + (sz - az) * lnz < 0) { lnx = -lnx; lnz = -lnz; }
+  }
+  const sky = (x: number, z: number) =>
+    (x - ax) * lnx + (z - az) * lnz + 1.0 * nEdge(x * 0.3 + 7.1, z * 0.3 - 3.7) + 0.4 * nEdge(x * 0.85 - 2.3, z * 0.85 + 5.9);
 
-  // 2. 叶簇：沿枝条撒圆盘，间距略小于半径
+  // 1. 枝条：几根主枝从画面右上方伸入，指向左下，各分叉两级
+  const branches: Polyline[] = [];
+  for (const m of params.mains) {
+    const start = ndcToPlane(cam, canopyDy, m[0], m[1]);
+    const end = ndcToPlane(cam, canopyDy, m[2], m[3]);
+    branches.push(...growBranches(rand, start, end, m[4], sky));
+  }
+
+  // 2. 叶簇：沿枝条撒圆盘，间距略小于半径；圆心伸进留白的不要
   const clusters: Cluster[] = [];
   const [r0, r1] = params.clusterR;
   for (const pl of branches) {
@@ -258,12 +310,24 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
       if (acc >= lastR * 0.8 || isTip) {
         const r = r0 + rand() * (r1 - r0);
         const off = r * 0.25;
-        clusters.push({ x: pl[i].x + (rand() - 0.5) * off, z: pl[i].z + (rand() - 0.5) * off, r });
+        const cx = pl[i].x + (rand() - 0.5) * off, cz = pl[i].z + (rand() - 0.5) * off;
         acc = 0;
         lastR = r;
+        if (sky(cx, cz) > -0.45 * r) continue;
+        clusters.push({ x: cx, z: cz, r });
       }
     }
   }
+
+  // 树冠区域的有向距离（负数在内部）：叶簇圆盘的并集，
+  // 加上离留白足够远的整片内部（枝条之间不留天窗），再减去留白。
+  const region = (x: number, z: number) => {
+    let d = Infinity;
+    for (const c of clusters) d = Math.min(d, Math.hypot(x - c.x, z - c.z) - c.r);
+    const sk = sky(x, z);
+    d = Math.min(d, sk + 2.6);
+    return Math.max(d, sk - 0.9);
+  };
 
   // 厚度场分两个分量，着色时各管各的：
   //   噪声厚度（0..1）：低频噪声，只在“主体”和“透亮”之间调节
@@ -278,20 +342,13 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   // 3. 起伏曲面 h = 一组局部陡坎 + 叶簇鼓包（未归一化）
   // 有升有降、均值为 0。每个陡坎穿过一个薄叶团块的中心：团块一侧略高、一侧略低，
   // 正中心坡最陡，往外高度差缓缓收回到 0。没有平顶，也没有围成环的等高线。
-  {
-    // 以前的高度场在这里消耗过一段随机数；照原样空转掉，
-    // 好让散边、单砖抖动、随机倾斜和之前的版本逐砖一致，只有 h 变了。
-    let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
-    for (const c of clusters) {
-      bx0 = Math.min(bx0, c.x - c.r); bx1 = Math.max(bx1, c.x + c.r);
-      bz0 = Math.min(bz0, c.z - c.r); bz1 = Math.max(bz1, c.z + c.r);
-    }
-    const burn = Math.round(((bx1 - bx0) * (bz1 - bz0) * 0.3) / (0.45 * 0.95)) * 7;
-    for (let i = 0; i < burn; i++) rand();
-  }
   const smooth01 = (lo: number, hi: number, x: number) => {
     const t = clamp01((x - lo) / (hi - lo));
     return t * t * (3 - 2 * t);
+  };
+  const inFrame = (x: number, z: number, margin: number) => {
+    const [nx, ny] = planeToNdc(cam, canopyDy, x, z);
+    return Math.abs(nx) <= 1 + margin && Math.abs(ny) <= 1 + margin;
   };
   interface Scarp { x: number; z: number; cos: number; sin: number; rc: number; rho: number; R: number; amp: number; bend: number }
   const scarps: Scarp[] = [];
@@ -299,18 +356,18 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     // 候选点：树冠内部、叶丛薄且远离枝条的地方。按薄度从高到低贪心选取，彼此保持间距。
     const cands: { x: number; z: number; sc: number }[] = [];
     let bx0 = Infinity, bx1 = -Infinity, bz0 = Infinity, bz1 = -Infinity;
-    for (const c of clusters) {
-      bx0 = Math.min(bx0, c.x - c.r); bx1 = Math.max(bx1, c.x + c.r);
-      bz0 = Math.min(bz0, c.z - c.r); bz1 = Math.max(bz1, c.z + c.r);
+    for (const [nx, ny] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const [x, z] = ndcToPlane(cam, canopyDy, nx, ny);
+      bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x);
+      bz0 = Math.min(bz0, z); bz1 = Math.max(bz1, z);
     }
     const step = 0.2;
     for (let z = bz0; z <= bz1; z += step) {
       for (let x = bx0; x <= bx1; x += step) {
-        let d = Infinity;
-        for (const c of clusters) d = Math.min(d, Math.hypot(x - c.x, z - c.z) - c.r);
-        if (d > -params.scarpInset) continue;
+        if (region(x, z) > -params.scarpInset) continue;
+        if (!inFrame(x, z, 0)) continue;
         const [tn, tbr] = thickAt(x, z);
-        const sc = (1 - tn) * (1 - smooth01(0.08, 0.45, tbr));
+        const sc = (1 - tn) * (1 - smooth01(0.15, 0.6, tbr));
         if (sc >= params.scarpThin) cands.push({ x, z, sc });
       }
     }
@@ -356,17 +413,18 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   const rowH = (s * Math.sqrt(3)) / 2;
   const band = params.fringeBricks * s;
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  for (const c of clusters) {
-    minX = Math.min(minX, c.x - c.r - band);
-    maxX = Math.max(maxX, c.x + c.r + band);
-    minZ = Math.min(minZ, c.z - c.r - band);
-    maxZ = Math.max(maxZ, c.z + c.r + band);
+  // 只铺镜头视锥覆盖的范围，外加一圈余量
+  for (const [nx, ny] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+    const m = 1 + params.frameMargin;
+    const [x, z] = ndcToPlane(cam, canopyDy, nx * m, ny * m);
+    minX = Math.min(minX, x - s); maxX = Math.max(maxX, x + s);
+    minZ = Math.min(minZ, z - s); maxZ = Math.max(maxZ, z + s);
   }
   const j0 = Math.floor(minZ / rowH), j1 = Math.ceil(maxZ / rowH);
   const k0 = Math.floor(minX / s) - 1, k1 = Math.ceil(maxX / s) + 1;
 
   // 同一张厚度场烘成贴图（R：噪声厚度，G：枝条阴影），给片元着色器在砖内连续采样
-  const TEX = 192;
+  const TEX = 256;
   const thickData = new Uint8Array(TEX * TEX * 2);
   for (let j = 0; j < TEX; j++) {
     for (let i = 0; i < TEX; i++) {
@@ -396,13 +454,14 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
         // 每格固定消耗同样多的随机数，区域变了砖的随机属性也不变
         const rKeep = rand(), rAng = rand(), rMag = rand(), rLum = rand(), rHue = rand(), rOff = rand();
 
-        let d = Infinity;
-        for (const c of clusters) d = Math.min(d, Math.hypot(cx - c.x, cz - c.z) - c.r);
-        if (d > band) continue;
+        if (!inFrame(cx, cz, params.frameMargin)) continue;
+        const d = region(cx, cz);
+        if (d > band * 3) continue;
         if (d > 0) {
-          // 散边：保留概率从 1 降到 0。它是固定轮廓，不是缝。
-          const p = 1 - d / band;
-          if (rKeep > p * p * 0.85) continue;
+          // 散边：保留概率从 1 降到 0，再往外只剩零星几片。它是固定轮廓，不是缝。
+          const p = Math.max(0, 1 - d / band);
+          const far = sky(cx, cz) > -0.5 ? 0.035 * (1 - d / (band * 3)) : 0;
+          if (rKeep > Math.max(p * p * 0.8, far)) continue;
         }
 
         // g 是最终 h 的梯度（中心差分）
