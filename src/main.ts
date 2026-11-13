@@ -24,10 +24,10 @@ const PALETTE = {
   sunCore: '#FFFDF2',
   skyNear: '#F4F1CF',
   skyFar: '#DFECE0',
-  // 最暗 → 透亮。色相跟着明度走：暗部偏冷青，亮部偏暖黄
-  brick: ['#1F3A2B', '#264A36', '#4E7D3A', '#98C455', '#D6E87E'],
-  warm: '#CDE268',
-  thinnest: '#EEF5C4', // “极薄”：只给叶影亮处且有明显倾角的砖
+  // 最暗 → 透亮，全程暖黄绿。“厚”和“最暗”两档只出现在枝条两侧
+  brick: ['#4A6A33', '#68893F', '#8CAD52', '#AFC865', '#D3E08A'],
+  warm: '#D3E08A',
+  thinnest: '#EEF2C2', // “极薄”：只给叶影亮处且有明显倾角的砖
   branch: '#16261C',
   glowTint: '#FFF1C4',
 };
@@ -106,10 +106,10 @@ const brickUniforms = {
   uC3: { value: rgb(PALETTE.brick[3]) },
   uC4: { value: rgb(PALETTE.brick[4]) },
   uWarm: { value: rgb(PALETTE.warm) },
-  uTiltGain: { value: 0.8 },
+  uTiltGain: { value: 0.3 },
   uWash: { value: 0.35 },
   uGrain: { value: 0.025 },
-  uShade: { value: 0.14 },
+  uShade: { value: 0.09 },
   uSunDir: { value: new THREE.Vector3(0, 1, 0) },
   uSide: { value: defaultParams.side },
   uY0s: { value: CANOPY_Y },
@@ -118,13 +118,13 @@ const brickUniforms = {
   uC5: { value: rgb(PALETTE.thinnest) },
   uThick: { value: null as THREE.Texture | null },
   uThickRect: { value: new THREE.Vector4() },
-  uSunGain: { value: 0.32 },
+  uSunGain: { value: 0.14 },
   uJitGain: { value: 0.07 },
 };
 
 {
   const t = layout.thickTex;
-  const tex = new THREE.DataTexture(t.data, t.size, t.size, THREE.RedFormat, THREE.UnsignedByteType);
+  const tex = new THREE.DataTexture(t.data, t.size, t.size, THREE.RGFormat, THREE.UnsignedByteType);
   tex.minFilter = tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   brickUniforms.uThick.value = tex;

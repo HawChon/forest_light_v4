@@ -15,7 +15,7 @@ uniform vec2 uSun;      // 太阳的屏幕位置 (NDC)
 uniform float uTiltGain, uSunGain, uJitGain;
 
 varying vec4 vBrick;
-varying vec2 vJit;
+varying vec3 vJit;
 varying vec2 vPlane;
 varying vec3 vWorld;
 
@@ -44,13 +44,13 @@ void main() {
   vec2 dv = (cc.xy / cc.w - uSun) * vec2(uAspect, 1.0);
   float sun = exp(-dot(dv, dv) / 3.2);           // 横跨全画面的宽缓过渡
 
-  float thin = 1.0 - aRand.z;                    // 叶丛厚度场（主导）
+  float thin = 1.0 - aRand.z;                    // 噪声厚度
   float lit = smoothstep(0.0, 0.2, tilt);        // 一倾就亮，约 37° 封顶
   float rest = uTiltGain * lit
              + uSunGain * (sun - 0.35)
              + uJitGain * aJit.x;
   vBrick = vec4(thin, rest, lit, sun);
-  vJit = aJit;
+  vJit = vec3(aJit, aRand.w);                    // 第三个分量：枝条阴影
   // 片元在基准面内的位置（砖未转动时），用来连续采样厚度场
   vPlane = aCell.xy + position.xz * aCell.z * uScale;
   vWorld = world;
@@ -67,7 +67,7 @@ uniform vec3 uC0, uC1, uC2, uC3, uC4;   // 最暗 → 透亮
 uniform vec3 uWarm;
 uniform float uJitGain;
 varying vec4 vBrick;    // 单砖的：薄度、其余各项之和、倾角提亮、朝阳
-varying vec2 vJit;
+varying vec3 vJit;      // 明度抖动、色相抖动、枝条阴影
 varying vec2 vPlane;
 varying vec3 vWorld;
 uniform vec3 uSunDir;   // 指向太阳的世界方向（y > 0）
@@ -140,14 +140,19 @@ float canopyShade() {
 
 void main() {
   // 水彩晕染：砖内的薄度 = 单砖值与连续厚度场的混合，颜色在砖内缓变并延续到邻砖
-  float fieldThin = 1.0 - texture2D(uThick, (vPlane - uThickRect.xy) * uThickRect.zw).r;
-  float thin = mix(vBrick.x, fieldThin, uWash);
-  float T = thin * 0.92 + vBrick.y;
+  vec2 field = texture2D(uThick, (vPlane - uThickRect.xy) * uThickRect.zw).rg;
+  float thin = mix(vBrick.x, 1.0 - field.r, uWash);
+  float branch = mix(vJit.z, field.g, 0.5 * uWash);   // 枝条阴影更多按整块砖取，免得像一圈模糊的投影
   float lit = vBrick.z;
 
+  // 色阶位置 T：0 最暗、0.25 厚、0.5 主体、0.75 亮、1 透亮。
+  // 噪声厚度、倾角、朝阳只在“主体”以上调节（下限 0.5）；
+  // 只有枝条阴影能把砖压进“厚”和“最暗”，离开枝条两三块砖就退回主体。
+  float T = max(0.5, 0.5 + 0.42 * thin + vBrick.y);
+  T *= 1.0 - 0.88 * smoothstep(0.05, 0.95, branch);
+
   vec3 col = ramp(T);
-  // 亮砖往饱和的黄绿走，不往白走
-  col = mix(col, uWarm, 0.4 * lit * smoothstep(0.25, 0.9, T));
+  col = mix(col, uWarm, 0.25 * lit * smoothstep(0.5, 1.0, T));
   float sh = canopyShade();
   col *= 1.0 + uShade * sh;                      // 乘法压暗，暗部保住饱和度
 

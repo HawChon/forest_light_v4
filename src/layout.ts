@@ -27,6 +27,8 @@ export interface LayoutParams {
   bumpAmp: number;
   /** 厚度场噪声频率（周期/米） */
   thickFreq: number;
+  /** 枝条阴影的衰减距离（米）：暗色离开枝条多远就退掉 */
+  branchShadow: number;
   /** 随机倾斜的最大角度（度） */
   randTiltDeg: number;
 }
@@ -41,6 +43,7 @@ export const defaultParams: LayoutParams = {
   terraceWarp: 0.3,
   bumpAmp: 0.1,
   thickFreq: 0.55,
+  branchShadow: 0.5,
   randTiltDeg: 8,
 };
 
@@ -77,13 +80,13 @@ export interface Layout {
   cell: Float32Array;
   /** 每砖 3 个数：h, ∂h/∂x, ∂h/∂z（同一个 h 的梯度） */
   surf: Float32Array;
-  /** 每砖 4 个数：随机倾斜向量 x, z；厚度 0..1；备用 */
+  /** 每砖 4 个数：随机倾斜向量 x, z；噪声厚度 0..1；枝条阴影 0..1 */
   rand: Float32Array;
   /** 每砖 2 个数：明度抖动、色相抖动，均在 -1..1 */
   jitter: Float32Array;
   branches: Polyline[];
   clusters: Cluster[];
-  /** 厚度场的贴图（0..255），覆盖基准面内 [minX,maxX]×[minZ,maxZ] */
+  /** 厚度场的贴图（双通道，0..255：噪声厚度、枝条阴影），覆盖基准面内 [minX,maxX]×[minZ,maxZ] */
   thickTex: { data: Uint8Array; size: number; minX: number; minZ: number; maxX: number; maxZ: number };
   stats: LayoutStats;
 }
@@ -314,21 +317,25 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   const j0 = Math.floor(minZ / rowH), j1 = Math.ceil(maxZ / rowH);
   const k0 = Math.floor(minX / s) - 1, k1 = Math.ceil(maxX / s) + 1;
 
-  // 厚度场：离枝条越近越厚，其余由低频噪声决定
-  const thickAt = (x: number, z: number) => {
+  // 厚度场分两个分量，着色时各管各的：
+  //   噪声厚度（0..1）：低频噪声，只在“主体”和“透亮”之间调节
+  //   枝条阴影（0..1）：贴着枝条为 1，两三块砖之外衰减到 0，只有它能把砖压到暗档
+  const thickAt = (x: number, z: number): [number, number] => {
     const dB = distToBranches(branches, x, z);
     const f = params.thickFreq;
     const n = nThick(x * f, z * f) + 0.45 * nThick2(x * f * 2.3, z * f * 2.3);
-    return clamp01(0.42 + 0.62 * n + 0.5 * Math.exp(-dB / 0.4));
+    return [clamp01(0.5 + 0.62 * n), Math.exp(-dB / params.branchShadow)];
   };
-  // 同一张厚度场烘成贴图，给片元着色器在砖内连续采样
+  // 同一张厚度场烘成贴图（R：噪声厚度，G：枝条阴影），给片元着色器在砖内连续采样
   const TEX = 192;
-  const thickData = new Uint8Array(TEX * TEX);
+  const thickData = new Uint8Array(TEX * TEX * 2);
   for (let j = 0; j < TEX; j++) {
     for (let i = 0; i < TEX; i++) {
       const x = minX + ((i + 0.5) / TEX) * (maxX - minX);
       const z = minZ + ((j + 0.5) / TEX) * (maxZ - minZ);
-      thickData[j * TEX + i] = Math.round(thickAt(x, z) * 255);
+      const [tn, tb] = thickAt(x, z);
+      thickData[(j * TEX + i) * 2] = Math.round(tn * 255);
+      thickData[(j * TEX + i) * 2 + 1] = Math.round(tb * 255);
     }
   }
 
@@ -363,14 +370,13 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
         const gx = (hRaw(cx + eps, cz) - hRaw(cx - eps, cz)) / (2 * eps);
         const gz = (hRaw(cx, cz + eps) - hRaw(cx, cz - eps)) / (2 * eps);
 
-        // 厚度场：离枝条越近越厚，其余由低频噪声决定
-        const thick = thickAt(cx, cz);
+        const [thick, branchShade] = thickAt(cx, cz);
 
         const ang = rAng * Math.PI * 2;
         const mag = maxTilt * Math.sqrt(rMag);
         cell.push(cx, cz, flip, (flip === 1 ? 0 : 0.0012) + rOff * 0.0008);
         surfRaw.push(h, gx, gz);
-        randOut.push(Math.cos(ang) * mag, Math.sin(ang) * mag, thick, 0);
+        randOut.push(Math.cos(ang) * mag, Math.sin(ang) * mag, thick, branchShade);
         jitter.push(rLum * 2 - 1, rHue * 2 - 1);
       }
     }
