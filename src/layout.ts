@@ -39,6 +39,10 @@ export interface LayoutParams {
   randTiltDeg: number;
   /** 枝梢的墨色往两侧叶丛里渗多远（米） */
   tipBleed: number;
+  /** 离主干和一级枝多远算“空当中间”（米） */
+  gapReach: number;
+  /** 空当中间比枝条旁边薄多少（厚度场 0..1 上的幅度） */
+  gapThin: number;
   /** 主干：每根是 [起点 NDC x, y, 终点 NDC x, y, 根部半宽（米）] */
   mains: [number, number, number, number, number][];
   /** 天空留白的边界：屏幕上从 A 到 B 的一条线（NDC），左下一侧是天空 */
@@ -52,8 +56,8 @@ export const defaultParams: LayoutParams = {
   side: 0.37 * (2 / 3),
   clusterR: [1.0, 1.8],
   fringeBricks: 6,
-  scarpThin: 0.25,
-  scarpSpacing: 1.7,
+  scarpThin: 0.4,
+  scarpSpacing: 1.25,
   scarpInset: 0.5,
   scarpCore: 0.32,
   scarpLength: 0.5,
@@ -63,6 +67,8 @@ export const defaultParams: LayoutParams = {
   branchShadow: 0.45,
   randTiltDeg: 8,
   tipBleed: 0.14,
+  gapReach: 0.45,
+  gapThin: 0.5,
   mains: [
     [1.25, 1.15, -0.85, 0.62, 0.15],
     [1.3, 0.8, -0.5, -0.12, 0.16],
@@ -363,22 +369,6 @@ function growBranches(
   return { branches, levels };
 }
 
-function distToBranches(branches: Polyline[], x: number, z: number): number {
-  let best = Infinity;
-  for (const pl of branches) {
-    for (let i = 0; i < pl.length - 1; i++) {
-      const a = pl[i];
-      const b = pl[i + 1];
-      const ex = b.x - a.x;
-      const ez = b.z - a.z;
-      const t = clamp01(((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez));
-      const d = Math.hypot(x - a.x - ex * t, z - a.z - ez * t) - (a.w + (b.w - a.w) * t);
-      if (d < best) best = d;
-    }
-  }
-  return Math.max(0, best);
-}
-
 // ---------- 主流程 ----------
 
 export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: number): Layout {
@@ -445,14 +435,10 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     return Math.max(d, sk - 0.9);
   };
 
-  // 厚度场分两个分量，着色时各管各的：
-  //   噪声厚度（0..1）：低频噪声，只在“主体”和“透亮”之间调节
-  //   枝条阴影（0..1）：贴着枝条为 1，两三块砖之外衰减到 0，只有它能把砖压到暗档
-  const thickAt = (x: number, z: number): [number, number] => {
-    const f = params.thickFreq;
-    const n = nThick(x * f, z * f) + 0.45 * nThick2(x * f * 2.3, z * f * 2.3);
-    // 深色只跟主干和一级枝走，贴着枝条最深，一两块砖之外退掉；枝条越细影子越淡
-    let shade = 0;
+  // 主干和一级枝是“骨架”：离它们的距离决定叶丛厚薄、哪里压平、哪里能裂。
+  // 返回：到骨架的距离（米）、枝条阴影（0..1）、最近那一节的方向。
+  const skeleton = (x: number, z: number) => {
+    let dist = Infinity, shade = 0, tx = 1, tz = 0;
     for (const pl of heavy) {
       for (let i = 0; i < pl.length - 1; i++) {
         const a = pl[i], b = pl[i + 1];
@@ -460,21 +446,35 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
         const t = clamp01(((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez));
         const w = a.w + (b.w - a.w) * t;
         const d = Math.max(0, Math.hypot(x - a.x - ex * t, z - a.z - ez * t) - w);
-        if (d > params.branchShadow * 5) continue;
+        if (d < dist) { dist = d; tx = ex; tz = ez; }
+        // 深色贴着枝条最深，一两块砖之外退掉；枝条越细影子越淡
         const v = Math.exp(-d / params.branchShadow) * clamp01(0.35 + w / 0.07);
         if (v > shade) shade = v;
       }
     }
-    return [clamp01(0.5 + 0.62 * n), shade];
+    const l = Math.hypot(tx, tz) || 1;
+    return { dist, shade, tx: tx / l, tz: tz / l };
+  };
+  const smooth01 = (lo: number, hi: number, x: number) => {
+    const t = clamp01((x - lo) / (hi - lo));
+    return t * t * (3 - 2 * t);
+  };
+
+  // 厚度场分两个分量，着色时各管各的：
+  //   叶丛厚度（0..1）：低频噪声成团，再叠上“离骨架越远越薄”——枝条之间的空当中间最薄
+  //   枝条阴影（0..1）：只有它能把砖压到暗档
+  const thickAt = (x: number, z: number): [number, number, number] => {
+    const f = params.thickFreq;
+    const n = nThick(x * f, z * f) + 0.45 * nThick2(x * f * 2.3, z * f * 2.3);
+    const sk = skeleton(x, z);
+    const open = smooth01(0.2, params.gapReach, sk.dist);   // 0 贴着骨架，1 在空当中间
+    const thick = clamp01(0.5 + 0.62 * n + params.gapThin * (0.45 - open));
+    return [thick, sk.shade, open];
   };
 
   // 3. 起伏曲面 h = 一组局部陡坎 + 叶簇鼓包（未归一化）
   // 有升有降、均值为 0。每个陡坎穿过一个薄叶团块的中心：团块一侧略高、一侧略低，
   // 正中心坡最陡，往外高度差缓缓收回到 0。没有平顶，也没有围成环的等高线。
-  const smooth01 = (lo: number, hi: number, x: number) => {
-    const t = clamp01((x - lo) / (hi - lo));
-    return t * t * (3 - 2 * t);
-  };
   const inFrame = (x: number, z: number, margin: number) => {
     const [nx, ny] = planeToNdc(cam, canopyDy, x, z);
     return Math.abs(nx) <= 1 + margin && Math.abs(ny) <= 1 + margin;
@@ -495,10 +495,9 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
       for (let x = bx0; x <= bx1; x += step) {
         if (region(x, z) > -params.scarpInset) continue;
         if (!inFrame(x, z, 0)) continue;
-        // 陡坎的选点暂时沿用旧规则（离前三级枝条都要远），第四步再改
-        const [tn] = thickAt(x, z);
-        const tbr = Math.exp(-distToBranches(limbs, x, z) / 0.5);
-        const sc = (1 - tn) * (1 - smooth01(0.15, 0.6, tbr));
+        // 叶丛越薄越容易裂；贴着主干和一级枝的一两块砖不许裂，细枝不算
+        const [tn, , open] = thickAt(x, z);
+        const sc = (1 - tn) * smooth01(0.1, 0.5, open);
         if (sc >= params.scarpThin) cands.push({ x, z, sc });
       }
     }
@@ -508,7 +507,9 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
       // 每个陡坎自己的随机数由位置决定，不动主随机序列
       const r = mulberry32((Math.imul(Math.round(c.x * 50), 73856093) ^ Math.imul(Math.round(c.z * 50), 19349663) ^ params.seed) >>> 0);
       r();
-      const ang = r() * Math.PI * 2;
+      // 走向大致顺着最近的骨架枝条：裂口沿空当排成一条光的通道
+      const sk = skeleton(c.x, c.z);
+      const ang = Math.atan2(sk.tz, sk.tx) + Math.PI / 2 + (r() < 0.5 ? Math.PI : 0) + (r() - 0.5) * 0.9;
       const rc = params.scarpCore * (0.8 + 0.4 * r());     // 陡坎半宽：正中心坡最陡
       const rho = params.scarpLength * (0.75 + 0.5 * r()); // 沿走向的半长
       scarps.push({
@@ -537,7 +538,9 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
     return b * params.bumpAmp;
   };
-  const hRaw = (x: number, z: number) => scarpH(x, z) + bumps(x, z);
+  // 贴着骨架的一两块砖压平：乘在同一个 h 上，g 仍然是最终 h 的梯度
+  const hRaw = (x: number, z: number) =>
+    scarpH(x, z) * smooth01(0.08, 0.45, skeleton(x, z).dist) + bumps(x, z);
 
   // 4. 格子：全局正三角形网格，区域内每格一块砖
   const s = params.side;
