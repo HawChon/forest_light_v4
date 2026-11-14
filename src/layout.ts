@@ -37,7 +37,7 @@ export interface LayoutParams {
   branchShadow: number;
   /** 随机倾斜的最大角度（度） */
   randTiltDeg: number;
-  /** 主枝：每根是 [起点 NDC x, y, 终点 NDC x, y, 根部半宽（米）] */
+  /** 主干：每根是 [起点 NDC x, y, 终点 NDC x, y, 根部半宽（米）] */
   mains: [number, number, number, number, number][];
   /** 天空留白的边界：屏幕上从 A 到 B 的一条线（NDC），左下一侧是天空 */
   skyLine: [number, number, number, number];
@@ -61,10 +61,9 @@ export const defaultParams: LayoutParams = {
   branchShadow: 0.5,
   randTiltDeg: 8,
   mains: [
-    [1.25, 1.3, -0.85, 0.62, 0.17],
-    [1.25, 0.95, -0.6, 0.0, 0.2],
-    [1.25, 0.5, 0.0, -0.6, 0.17],
-    [1.3, 0.0, 0.6, -0.88, 0.13],
+    [1.25, 1.15, -0.85, 0.62, 0.15],
+    [1.3, 0.8, -0.5, -0.12, 0.16],
+    [1.3, 0.3, 0.15, -0.7, 0.14],
   ],
   skyLine: [-1.0, 0.38, 0.22, -1.0],
   frameMargin: 0.3,
@@ -111,6 +110,8 @@ export interface Layout {
   /** 每砖 2 个数：明度抖动、色相抖动，均在 -1..1 */
   jitter: Float32Array;
   branches: Polyline[];
+  /** 每根枝条的级别：0 主干，1、2 逐级分叉，3 末梢短枝 */
+  branchLevels: number[];
   clusters: Cluster[];
   /** 厚度场的贴图（双通道，0..255：噪声厚度、枝条阴影），覆盖基准面内 [minX,maxX]×[minZ,maxZ] */
   thickTex: { data: Uint8Array; size: number; minX: number; minZ: number; maxX: number; maxZ: number };
@@ -196,61 +197,156 @@ export function planeToNdc(cam: CameraSpec, dy: number, x: number, z: number): [
 
 // ---------- 枝条 ----------
 
+interface Trunk {
+  start: [number, number];
+  end: [number, number];
+  w0: number;
+}
+
+/**
+ * 枝条：一节一折的折线（不是平滑曲线）。
+ * - 每隔一小段拐一个 15°～40° 的角；
+ * - 分叉发生在折点上：子枝以 30°～60° 岔出，母枝往反方向略偏，分叉处略鼓；
+ * - 每分一次叉细一级；末梢是带两三个折的短枝；
+ * - 按级别逐层生长（先主干，再一级枝……），新的一节会避开已有的枝条，所以不交叉。
+ */
 function growBranches(
   rand: () => number,
-  start: [number, number],
-  end: [number, number],
-  w0: number,
+  trunks: Trunk[],
   /** 伸进天空留白多深（米，正数表示已经越界） */
   over: (x: number, z: number) => number,
-): Polyline[] {
-  const out: Polyline[] = [];
-  const grow = (x: number, z: number, ang: number, len: number, w0: number, level: number) => {
-    const n = Math.max(8, Math.round(len / 0.2));
-    const step = len / n;
-    const bend = (rand() - 0.5) * (level === 0 ? 0.7 : 1.1);
-    const pts: Polyline = [];
-    const angs: number[] = [];
-    let a = ang;
-    let wob = 0;
-    for (let i = 0; i <= n; i++) {
-      const t = i / n;
-      // 粗细：整体收细，叠一点起伏；末级收成细枝
-      const taper = level === 2 ? 1 - 0.93 * t : 1 - 0.72 * t;
-      const w = w0 * taper * (1 + 0.1 * Math.sin(t * 9 + level * 2.1));
-      pts.push({ x, z, w });
-      angs.push(a);
-      // 伸进留白就停，末端几节收尖
-      if (i > 2 && over(x, z) > 0.25) {
-        const m = pts.length - 1;
-        for (let q = Math.max(0, m - 4); q <= m; q++) pts[q].w *= Math.max(0.12, (m - q) / 5);
-        break;
-      }
-      wob = wob * 0.7 + (rand() - 0.5) * 0.13;
-      // 弯曲 + 抖动，再轻轻拉回原方向，免得整根枝条拐跑
-      a += bend / n + wob + (ang + bend * t - a) * 0.12;
-      x += Math.cos(a) * step;
-      z += Math.sin(a) * step;
-    }
-    out.push(pts);
-    const n2 = pts.length - 1;
-    if (level >= 2 || n2 < 6) return;
-    const kids = level === 0 ? 3 : 2;
-    let sideSign = rand() < 0.5 ? 1 : -1;
-    for (let k = 0; k < kids; k++) {
-      const t = 0.22 + ((k + 0.25 + rand() * 0.5) / kids) * 0.62;
-      const i = Math.min(n2 - 1, Math.round(t * n));
-      const p = pts[i];
-      const ca = angs[i] + sideSign * (0.5 + rand() * 0.4);
-      const cl = len * (0.42 + rand() * 0.16) * (level === 0 ? 1 : 0.9);
-      grow(p.x, p.z, ca, cl, p.w * 0.58, level + 1);
-      sideSign = -sideSign;
-    }
+  /** 是否还在画面附近 */
+  near: (x: number, z: number) => boolean,
+): { branches: Polyline[]; levels: number[] } {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const range = (lo: number, hi: number) => lo + rand() * (hi - lo);
+  const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+  const SEG: [number, number][] = [[0.5, 0.9], [0.34, 0.62], [0.22, 0.42], [0.13, 0.24]];
+  const END_W = [0.5, 0.45, 0.4, 0.2];        // 末端粗细是起点的几成
+  const CHILD_LEN: [number, number][] = [[0, 0], [2.8, 4.8], [1.2, 2.3], [0.4, 0.85]];
+  const CHILD_W = [0, 0.66, 0.6, 0.6];       // 子枝起点粗细是母枝该处的几成
+  const TWIG = 3;
+
+  interface Seg { ax: number; az: number; bx: number; bz: number; w: number; owner: number }
+  const segs: Seg[] = [];
+  const distSeg = (q: Seg, x: number, z: number) => {
+    const ex = q.bx - q.ax, ez = q.bz - q.az;
+    const t = clamp01(((x - q.ax) * ex + (z - q.az) * ez) / (ex * ex + ez * ez || 1));
+    return Math.hypot(x - q.ax - ex * t, z - q.az - ez * t);
   };
-  const ang = Math.atan2(end[1] - start[1], end[0] - start[0]);
-  const len = Math.hypot(end[0] - start[0], end[1] - start[1]);
-  grow(start[0], start[1], ang, len, w0, 0);
-  return out;
+  /** 从 a 到 b 的新一节是否离所有别的枝条够远。 */
+  const clear = (ax: number, az: number, bx: number, bz: number, w: number, owner: number, sx: number, sz: number, first: boolean, gap: number) => {
+    for (const q of segs) {
+      if (q.owner === owner) continue;
+      // 刚从母枝上岔出来的头两节，不和岔出点所在的那几节母枝比
+      if (first && distSeg(q, sx, sz) < 1e-4) continue;
+      for (let k = 1; k <= 4; k++) {
+        const t = k / 4;
+        if (distSeg(q, ax + (bx - ax) * t, az + (bz - az) * t) < gap + q.w + w) return false;
+      }
+    }
+    return true;
+  };
+
+  interface Job { x: number; z: number; dir: number; len: number; w0: number; level: number }
+  const queue: Job[] = [];
+  for (const t of trunks) {
+    queue.push({
+      x: t.start[0], z: t.start[1],
+      dir: Math.atan2(t.end[1] - t.start[1], t.end[0] - t.start[0]),
+      len: Math.hypot(t.end[0] - t.start[0], t.end[1] - t.start[1]),
+      w0: t.w0, level: 0,
+    });
+  }
+
+  const branches: Polyline[] = [];
+  const levels: number[] = [];
+  // 队列先进先出，子枝排在后面，所以天然是按级别一层层长
+  for (let qi = 0; qi < queue.length; qi++) {
+    const job = queue[qi];
+    const { level } = job;
+    const owner = branches.length;
+    const gap = level >= TWIG ? 0.07 : level === 2 ? 0.11 : 0.16;
+    const pts: Polyline = [{ x: job.x, z: job.z, w: job.w0 }];
+    const mySegs: Seg[] = [];
+    let { x, z, dir } = job;
+    let dist = 0;
+    let kink = rand() < 0.5 ? 1 : -1;
+    let side = rand() < 0.5 ? 1 : -1;
+    let untilFork = level === 0 ? 1 + Math.floor(rand() * 2) : 1 + Math.floor(rand() * 2);
+    const widthAt = (d: number) => job.w0 * (1 - (1 - END_W[level]) * Math.min(1, d / job.len));
+    let stopped = false;
+
+    while (dist < job.len - 0.05) {
+      const L = Math.min(range(...SEG[level]), Math.max(SEG[level][0] * 0.7, job.len - dist));
+      let turn = 0;
+      let childDir: number | null = null;
+      if (pts.length > 1) {
+        untilFork--;
+        if (level < TWIG && untilFork <= 0) {
+          // 分叉：子枝往一侧岔出，母枝往反方向略偏
+          childDir = dir + side * rad(range(30, 60));
+          turn = -side * rad(range(10, 22));
+          side = -side;
+          untilFork = 1 + Math.floor(rand() * 2);
+        } else {
+          // 折：大多数时候左右交替；偏离原方向太多就折回来
+          if (rand() < 0.75) kink = -kink;
+          const dev = wrap(dir - job.dir);
+          if (Math.abs(dev) > rad(24)) kink = dev > 0 ? -1 : 1;
+          turn = kink * rad(range(15, 40));
+        }
+      }
+      const w = widthAt(dist + L);
+      let ok = false;
+      let nx = x, nz = z, nd = dir;
+      for (const f of [1, 0.55, -0.6, -1, 1.5]) {
+        nd = dir + turn * f;
+        nx = x + Math.cos(nd) * L;
+        nz = z + Math.sin(nd) * L;
+        if (clear(x, z, nx, nz, w, owner, job.x, job.z, pts.length <= 2, gap)) { ok = true; break; }
+      }
+      if (!ok) { stopped = true; break; }
+
+      if (childDir !== null) {
+        const here = pts[pts.length - 1];
+        const lv = level + 1;
+        const remain = 1 - dist / job.len;
+        queue.push({
+          x, z, dir: childDir,
+          len: range(...CHILD_LEN[lv]) * (lv === 1 ? 0.55 + 0.45 * remain : 1),
+          w0: here.w * CHILD_W[lv], level: lv,
+        });
+        here.w *= 1.2; // 分叉处略鼓
+      }
+      mySegs.push({ ax: x, az: z, bx: nx, bz: nz, w, owner });
+      x = nx; z = nz; dir = nd; dist += L;
+      pts.push({ x, z, w });
+      if (over(x, z) > 0.25 || (level > 0 && !near(x, z))) { stopped = true; break; }
+    }
+
+    // 只长出一节就被挡住的不要：那只是母枝上的一根刺
+    if (pts.length < 3) continue;
+    const tip = pts[pts.length - 1];
+    if (level < TWIG && !stopped) {
+      // 末端岔成两根短枝（蟹爪）
+      const spread = rad(range(26, 42));
+      for (const sgn of [1, -1]) {
+        queue.push({ x, z, dir: dir + sgn * spread * range(0.8, 1.2), len: range(...CHILD_LEN[TWIG]), w0: tip.w * 0.8, level: TWIG });
+      }
+    } else {
+      // 收尖：最后一节收成尖梢
+      const m = pts.length - 1;
+      if (m >= 3) pts[m - 2].w *= 0.85;
+      if (m >= 2) pts[m - 1].w *= 0.6;
+      tip.w = Math.min(tip.w, 0.006);
+    }
+    segs.push(...mySegs);
+    branches.push(pts);
+    levels.push(level);
+  }
+  return { branches, levels };
 }
 
 function distToBranches(branches: Polyline[], x: number, z: number): number {
@@ -291,17 +387,22 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     (x - ax) * lnx + (z - az) * lnz + 1.0 * nEdge(x * 0.3 + 7.1, z * 0.3 - 3.7) + 0.4 * nEdge(x * 0.85 - 2.3, z * 0.85 + 5.9);
 
   // 1. 枝条：几根主枝从画面右上方伸入，指向左下，各分叉两级
-  const branches: Polyline[] = [];
-  for (const m of params.mains) {
-    const start = ndcToPlane(cam, canopyDy, m[0], m[1]);
-    const end = ndcToPlane(cam, canopyDy, m[2], m[3]);
-    branches.push(...growBranches(rand, start, end, m[4], sky));
-  }
+  const trunks: Trunk[] = params.mains.map((m) => ({
+    start: ndcToPlane(cam, canopyDy, m[0], m[1]),
+    end: ndcToPlane(cam, canopyDy, m[2], m[3]),
+    w0: m[4],
+  }));
+  const { branches, levels: branchLevels } = growBranches(rand, trunks, sky, (x, z) => {
+    const [nx, ny] = planeToNdc(cam, canopyDy, x, z);
+    return Math.abs(nx) < 1.5 && Math.abs(ny) < 1.5;
+  });
+  // 叶簇和枝条阴影只跟主干、一级枝、二级枝走；末梢短枝不算
+  const limbs = branches.filter((_, i) => branchLevels[i] < 3);
 
   // 2. 叶簇：沿枝条撒圆盘，间距略小于半径；圆心伸进留白的不要
   const clusters: Cluster[] = [];
   const [r0, r1] = params.clusterR;
-  for (const pl of branches) {
+  for (const pl of limbs) {
     let acc = Infinity;
     let lastR = 0;
     for (let i = 0; i < pl.length; i++) {
@@ -333,7 +434,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   //   噪声厚度（0..1）：低频噪声，只在“主体”和“透亮”之间调节
   //   枝条阴影（0..1）：贴着枝条为 1，两三块砖之外衰减到 0，只有它能把砖压到暗档
   const thickAt = (x: number, z: number): [number, number] => {
-    const dB = distToBranches(branches, x, z);
+    const dB = distToBranches(limbs, x, z);
     const f = params.thickFreq;
     const n = nThick(x * f, z * f) + 0.45 * nThick2(x * f * 2.3, z * f * 2.3);
     return [clamp01(0.5 + 0.62 * n), Math.exp(-dB / params.branchShadow)];
@@ -516,6 +617,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     rand: new Float32Array(randOut),
     jitter: new Float32Array(jitter),
     branches,
+    branchLevels,
     clusters,
     thickTex: { data: thickData, size: TEX, minX, minZ, maxX, maxZ },
     stats: { count, flat: flat / count, steep: steep / count, gMax, hMax, hMin, scarps: scarps.length },

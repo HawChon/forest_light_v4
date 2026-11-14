@@ -166,22 +166,38 @@ const brickUniforms = {
 
 let branchMesh: THREE.Mesh | null = null;
 
+/**
+ * 枝条的剪影：每一节是一个直边的梯形（各用自己的法向，不做平滑），
+ * 折点上补一个小八边形把缺口填上。轮廓全是直线和棱角。
+ */
 function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
   const pos: number[] = [];
   const idx: number[] = [];
+  const quad = (a: number[], b: number[], c: number[], d: number[]) => {
+    const k = pos.length / 3;
+    pos.push(a[0], y, a[1], b[0], y, b[1], c[0], y, c[1], d[0], y, d[1]);
+    idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+  };
   for (const pl of branches) {
-    const base = pos.length / 3;
-    for (let i = 0; i < pl.length; i++) {
-      const a = pl[Math.max(0, i - 1)];
-      const b = pl[Math.min(pl.length - 1, i + 1)];
+    for (let i = 0; i < pl.length - 1; i++) {
+      const a = pl[i], b = pl[i + 1];
       const tx = b.x - a.x, tz = b.z - a.z;
       const l = Math.hypot(tx, tz) || 1;
       const nx = -tz / l, nz = tx / l;
-      const p = pl[i];
-      pos.push(p.x + nx * p.w, y, p.z + nz * p.w, p.x - nx * p.w, y, p.z - nz * p.w);
+      quad(
+        [a.x + nx * a.w, a.z + nz * a.w], [a.x - nx * a.w, a.z - nz * a.w],
+        [b.x + nx * b.w, b.z + nz * b.w], [b.x - nx * b.w, b.z - nz * b.w],
+      );
       if (i > 0) {
-        const k = base + i * 2;
-        idx.push(k - 2, k - 1, k, k - 1, k + 1, k);
+        // 折点：八边形，转一个和这一节有关的角度，免得各处的棱角一个样
+        const k = pos.length / 3;
+        const rot = Math.atan2(tz, tx) + Math.PI / 8;
+        pos.push(a.x, y, a.z);
+        for (let q = 0; q < 8; q++) {
+          const ang = rot + (q * Math.PI) / 4;
+          pos.push(a.x + Math.cos(ang) * a.w, y, a.z + Math.sin(ang) * a.w);
+        }
+        for (let q = 0; q < 8; q++) idx.push(k, k + 1 + q, k + 1 + ((q + 1) % 8));
       }
     }
   }
