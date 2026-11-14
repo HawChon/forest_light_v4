@@ -90,6 +90,7 @@ uniform float uTime;
 uniform float uDebug;   // 1：只标出“极薄”的像素；2：标出全部砖块像素
 uniform vec3 uC5;       // “极薄”
 uniform float uBleed;   // 枝梢渗染的浓度
+uniform float uThickLo, uThickHi, uThickContrast;
 uniform vec3 uBranchCol;
 
 vec3 ramp(float t) {
@@ -163,8 +164,10 @@ void main() {
   // 噪声厚度、倾角、朝阳只在“主体”以上调节（下限 0.5）；
   // 只有枝条阴影能把砖压进“厚”和“最暗”，离开枝条两三块砖就退回主体。
   // 倾角大的砖至少升到“亮”和“透亮”之间：裂开的地方砖和缝一起亮
-  float T = max(0.5 + 0.36 * lit, 0.5 + 0.42 * thin + vBrick.y);
-  T *= 1.0 - 0.88 * smoothstep(0.05, 0.95, branch) * (1.0 - 0.8 * lit);
+  // 厚度场是主导项：对比拉开，厚处落到“主体”偏下，薄处一路到“透亮”
+  float tk = smoothstep(0.5 - uThickContrast, 0.5 + uThickContrast, thin);
+  float T = max(0.5 + 0.36 * lit, mix(uThickLo, uThickHi, tk) + vBrick.y);
+  T *= 1.0 - 0.9 * smoothstep(0.02, 0.8, branch) * (1.0 - 0.8 * lit);
 
   vec3 col = ramp(T);
   col = mix(col, uWarm, 0.25 * lit * smoothstep(0.5, 1.0, T));

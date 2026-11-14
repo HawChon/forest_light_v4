@@ -33,7 +33,7 @@ export interface LayoutParams {
   bumpAmp: number;
   /** 厚度场噪声频率（周期/米） */
   thickFreq: number;
-  /** 枝条阴影的衰减距离（米）：暗色离开枝条多远就退掉 */
+  /** 枝条阴影的衰减距离（米）：暗色离开主干和一级枝多远就退掉 */
   branchShadow: number;
   /** 随机倾斜的最大角度（度） */
   randTiltDeg: number;
@@ -60,7 +60,7 @@ export const defaultParams: LayoutParams = {
   scarpReturn: 3,
   bumpAmp: 0.0,
   thickFreq: 0.55,
-  branchShadow: 0.5,
+  branchShadow: 0.45,
   randTiltDeg: 8,
   tipBleed: 0.14,
   mains: [
@@ -412,6 +412,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   });
   // 叶簇和枝条阴影只跟主干、一级枝、二级枝走；末梢短枝不算
   const limbs = branches.filter((_, i) => branchLevels[i] < 3);
+  const heavy = branches.filter((_, i) => branchLevels[i] < 2);
 
   // 2. 叶簇：沿枝条撒圆盘，间距略小于半径；圆心伸进留白的不要
   const clusters: Cluster[] = [];
@@ -448,10 +449,23 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   //   噪声厚度（0..1）：低频噪声，只在“主体”和“透亮”之间调节
   //   枝条阴影（0..1）：贴着枝条为 1，两三块砖之外衰减到 0，只有它能把砖压到暗档
   const thickAt = (x: number, z: number): [number, number] => {
-    const dB = distToBranches(limbs, x, z);
     const f = params.thickFreq;
     const n = nThick(x * f, z * f) + 0.45 * nThick2(x * f * 2.3, z * f * 2.3);
-    return [clamp01(0.5 + 0.62 * n), Math.exp(-dB / params.branchShadow)];
+    // 深色只跟主干和一级枝走，贴着枝条最深，一两块砖之外退掉；枝条越细影子越淡
+    let shade = 0;
+    for (const pl of heavy) {
+      for (let i = 0; i < pl.length - 1; i++) {
+        const a = pl[i], b = pl[i + 1];
+        const ex = b.x - a.x, ez = b.z - a.z;
+        const t = clamp01(((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez));
+        const w = a.w + (b.w - a.w) * t;
+        const d = Math.max(0, Math.hypot(x - a.x - ex * t, z - a.z - ez * t) - w);
+        if (d > params.branchShadow * 5) continue;
+        const v = Math.exp(-d / params.branchShadow) * clamp01(0.35 + w / 0.07);
+        if (v > shade) shade = v;
+      }
+    }
+    return [clamp01(0.5 + 0.62 * n), shade];
   };
 
   // 3. 起伏曲面 h = 一组局部陡坎 + 叶簇鼓包（未归一化）
@@ -481,7 +495,9 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
       for (let x = bx0; x <= bx1; x += step) {
         if (region(x, z) > -params.scarpInset) continue;
         if (!inFrame(x, z, 0)) continue;
-        const [tn, tbr] = thickAt(x, z);
+        // 陡坎的选点暂时沿用旧规则（离前三级枝条都要远），第四步再改
+        const [tn] = thickAt(x, z);
+        const tbr = Math.exp(-distToBranches(limbs, x, z) / 0.5);
         const sc = (1 - tn) * (1 - smooth01(0.15, 0.6, tbr));
         if (sc >= params.scarpThin) cands.push({ x, z, sc });
       }

@@ -113,7 +113,7 @@ const brickUniforms = {
   uC4: { value: rgb(PALETTE.brick[4]) },
   uWarm: { value: rgb(PALETTE.warm) },
   uTiltGain: { value: 0.45 },
-  uWash: { value: 0.35 },
+  uWash: { value: 0.25 },
   uGrain: { value: 0.025 },
   uShade: { value: 0.09 },
   uSunDir: { value: new THREE.Vector3(0, 1, 0) },
@@ -125,9 +125,12 @@ const brickUniforms = {
   uThick: { value: null as THREE.Texture | null },
   uThickRect: { value: new THREE.Vector4() },
   uSunGain: { value: 0.14 },
-  uBleed: { value: 0.45 },
+  uBleed: { value: 0.3 },
+  uThickLo: { value: 0.28 },
+  uThickHi: { value: 1.0 },
+  uThickContrast: { value: 0.25 },
   uBranchCol: { value: rgb(PALETTE.branch) },
-  uJitGain: { value: 0.07 },
+  uJitGain: { value: 0.15 },
 };
 
 {
@@ -356,6 +359,10 @@ gui.add(brickUniforms.uGrain, 'value', 0, 0.3, 0.005).name('纸纹');
 gui.add(brickUniforms.uShade, 'value', 0, 0.4, 0.005).name('上层叶影');
 gui.add(brickUniforms.uShadeTilt, 'value', 0, 1.5, 0.01).name('叶影随倾斜滑动');
 gui.add(brickUniforms.uTiltGain, 'value', 0, 1.5, 0.01).name('倾角提亮');
+gui.add(brickUniforms.uJitGain, 'value', 0, 0.4, 0.01).name('单砖抖动');
+gui.add(brickUniforms.uThickLo, 'value', 0, 0.6, 0.01).name('厚处色阶');
+gui.add(brickUniforms.uThickHi, 'value', 0.6, 1.1, 0.01).name('薄处色阶');
+gui.add(brickUniforms.uThickContrast, 'value', 0.05, 0.5, 0.01).name('厚度对比（越小越硬）');
 gui.add(branchUniforms.uTipFade, 'value', 0, 1, 0.01).name('枝梢化开');
 gui.add(brickUniforms.uBleed, 'value', 0, 1, 0.01).name('枝梢渗染');
 
