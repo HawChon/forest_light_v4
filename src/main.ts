@@ -126,6 +126,7 @@ const brickUniforms = {
   uThickRect: { value: new THREE.Vector4() },
   uSunGain: { value: 0.14 },
   uBleed: { value: 0.3 },
+  uShadeThin: { value: 1.2 },
   uThickLo: { value: 0.28 },
   uThickHi: { value: 1.0 },
   uThickContrast: { value: 0.25 },
@@ -357,6 +358,7 @@ gui.add(bloomPass, 'radius', 0, 1.5, 0.01).name('辉光半径');
 gui.add(brickUniforms.uWash, 'value', 0, 1, 0.01).name('晕染（片元占比）');
 gui.add(brickUniforms.uGrain, 'value', 0, 0.3, 0.005).name('纸纹');
 gui.add(brickUniforms.uShade, 'value', 0, 0.4, 0.005).name('上层叶影');
+gui.add(brickUniforms.uShadeThin, 'value', 0, 4, 0.05).name('叶影：薄处加强');
 gui.add(brickUniforms.uShadeTilt, 'value', 0, 1.5, 0.01).name('叶影随倾斜滑动');
 gui.add(brickUniforms.uTiltGain, 'value', 0, 1.5, 0.01).name('倾角提亮');
 gui.add(brickUniforms.uJitGain, 'value', 0, 0.4, 0.01).name('单砖抖动');

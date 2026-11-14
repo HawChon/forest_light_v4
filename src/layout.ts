@@ -56,19 +56,19 @@ export const defaultParams: LayoutParams = {
   side: 0.37 * (2 / 3),
   clusterR: [1.0, 1.8],
   fringeBricks: 6,
-  scarpThin: 0.4,
-  scarpSpacing: 1.25,
+  scarpThin: 0.6,
+  scarpSpacing: 1.3,
   scarpInset: 0.5,
-  scarpCore: 0.32,
-  scarpLength: 0.5,
-  scarpReturn: 3,
+  scarpCore: 0.2,
+  scarpLength: 0.45,
+  scarpReturn: 2,
   bumpAmp: 0.0,
-  thickFreq: 0.55,
-  branchShadow: 0.45,
+  thickFreq: 1.1,
+  branchShadow: 0.3,
   randTiltDeg: 8,
   tipBleed: 0.14,
-  gapReach: 0.45,
-  gapThin: 0.5,
+  gapReach: 0.8,
+  gapThin: 0.12,
   mains: [
     [1.25, 1.15, -0.85, 0.62, 0.15],
     [1.3, 0.8, -0.5, -0.12, 0.16],
@@ -465,10 +465,11 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   //   枝条阴影（0..1）：只有它能把砖压到暗档
   const thickAt = (x: number, z: number): [number, number, number] => {
     const f = params.thickFreq;
-    const n = nThick(x * f, z * f) + 0.45 * nThick2(x * f * 2.3, z * f * 2.3);
+    // 中等尺度的噪声为主：一团约 4～8 块砖；再叠一层更大的起伏，免得团块大小太一律
+    const n = nThick(x * f, z * f) + 0.3 * nThick2(x * f * 0.45, z * f * 0.45);
     const sk = skeleton(x, z);
     const open = smooth01(0.2, params.gapReach, sk.dist);   // 0 贴着骨架，1 在空当中间
-    const thick = clamp01(0.5 + 0.62 * n + params.gapThin * (0.45 - open));
+    const thick = clamp01(0.5 + 0.7 * n + params.gapThin * (0.45 - open));   // 离骨架的距离只是轻微的偏向
     return [thick, sk.shade, open];
   };
 
@@ -496,8 +497,8 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
         if (region(x, z) > -params.scarpInset) continue;
         if (!inFrame(x, z, 0)) continue;
         // 叶丛越薄越容易裂；贴着主干和一级枝的一两块砖不许裂，细枝不算
-        const [tn, , open] = thickAt(x, z);
-        const sc = (1 - tn) * smooth01(0.1, 0.5, open);
+        const [tn] = thickAt(x, z);
+        const sc = (1 - tn) * smooth01(0.15, 0.4, skeleton(x, z).dist);
         if (sc >= params.scarpThin) cands.push({ x, z, sc });
       }
     }

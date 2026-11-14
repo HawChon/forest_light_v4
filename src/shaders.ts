@@ -91,6 +91,7 @@ uniform float uDebug;   // 1：只标出“极薄”的像素；2：标出全部
 uniform vec3 uC5;       // “极薄”
 uniform float uBleed;   // 枝梢渗染的浓度
 uniform float uThickLo, uThickHi, uThickContrast;
+uniform float uShadeThin;
 uniform vec3 uBranchCol;
 
 vec3 ramp(float t) {
@@ -157,7 +158,7 @@ void main() {
   // 水彩晕染：砖内的薄度 = 单砖值与连续厚度场的混合，颜色在砖内缓变并延续到邻砖
   vec3 field = texture2D(uThick, (vPlane - uThickRect.xy) * uThickRect.zw).rgb;
   float thin = mix(vBrick.x, 1.0 - field.r, uWash);
-  float branch = mix(vJit.z, field.g, 0.5 * uWash);   // 枝条阴影更多按整块砖取，免得像一圈模糊的投影
+  float branch = vJit.z;   // 枝条的暗边按整块砖取：一块砖一个深浅，不做跨砖的渐变
   float lit = vBrick.z;
 
   // 色阶位置 T：0 最暗、0.25 厚、0.5 主体、0.75 亮、1 透亮。
@@ -172,7 +173,8 @@ void main() {
   vec3 col = ramp(T);
   col = mix(col, uWarm, 0.25 * lit * smoothstep(0.5, 1.0, T));
   float sh = canopyShade();
-  col *= 1.0 + uShade * sh;                      // 乘法压暗，暗部保住饱和度
+  // 叶影的幅度随厚度变化：薄处调高，亮区里有清晰的三角形碎影；厚处保持原幅度
+  col *= 1.0 + uShade * (1.0 + uShadeThin * tk) * sh;                      // 乘法压暗，暗部保住饱和度
 
   // 枝梢渗染：收尖的末梢两侧，墨色按小三角格子一块块染进砖里，越靠外越稀。
   // 染的是砖，缝里露出的天空不受影响。
