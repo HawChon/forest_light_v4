@@ -45,6 +45,8 @@ export interface LayoutParams {
   gapThin: number;
   /** 主干：每根是 [起点 NDC x, y, 终点 NDC x, y, 根部半宽（米）] */
   mains: [number, number, number, number, number][];
+  /** 指定的大枝：从第 trunk 根主干的 at 处（沿长度的比例）岔出，伸向屏幕上的 to 点；w 是相对母枝的粗细 */
+  limbs: { trunk: number; at: number; to: [number, number]; w: number }[];
   /** 天空留白的边界：屏幕上从 A 到 B 的一条线（NDC），左下一侧是天空 */
   skyLine: [number, number, number, number];
   /** 只生成镜头视锥内的砖，外加这么多余量（NDC） */
@@ -56,8 +58,8 @@ export const defaultParams: LayoutParams = {
   side: 0.37 * (2 / 3),
   clusterR: [1.0, 1.8],
   fringeBricks: 6,
-  scarpThin: 0.6,
-  scarpSpacing: 1.3,
+  scarpThin: 0.5,
+  scarpSpacing: 1.1,
   scarpInset: 0.5,
   scarpCore: 0.2,
   scarpLength: 0.45,
@@ -71,8 +73,12 @@ export const defaultParams: LayoutParams = {
   gapThin: 0.12,
   mains: [
     [1.25, 1.15, -0.85, 0.62, 0.15],
-    [1.3, 0.8, -0.5, -0.12, 0.16],
+    [1.3, 0.7, -0.36, -0.3, 0.16],
     [1.3, 0.3, 0.15, -0.7, 0.14],
+  ],
+  limbs: [
+    // 从最上面那根主干往左上角伸一根大枝
+    { trunk: 0, at: 0.42, to: [-1.08, 0.98], w: 0.7 },
   ],
   skyLine: [-1.0, 0.38, 0.22, -1.0],
   frameMargin: 0.3,
@@ -213,6 +219,12 @@ interface Trunk {
   end: [number, number];
   w0: number;
 }
+interface Limb {
+  trunk: number;
+  at: number;
+  to: [number, number];
+  w: number;
+}
 
 /**
  * 枝条：一节一折的折线（不是平滑曲线）。
@@ -224,6 +236,7 @@ interface Trunk {
 function growBranches(
   rand: () => number,
   trunks: Trunk[],
+  forced: Limb[],
   /** 伸进天空留白多深（米，正数表示已经越界） */
   over: (x: number, z: number) => number,
   /** 是否还在画面附近 */
@@ -362,6 +375,26 @@ function growBranches(
       const span = Math.min(total * 0.7, 0.9);
       for (let i = 0; i < pts.length; i++) pts[i].f = clamp01((acc[i] - (total - span)) / span);
     }
+    // 指定的大枝：主干长完后，在它身上找最近的折点岔出去，排在所有一级枝前面先长
+    if (level === 0) {
+      for (const lb of forced) {
+        if (lb.trunk !== qi) continue;
+        let best = 1, acc = 0, bestErr = Infinity;
+        for (let i = 1; i < pts.length - 1; i++) {
+          acc += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+          const err = Math.abs(acc / dist - lb.at);
+          if (err < bestErr) { bestErr = err; best = i; }
+        }
+        const node = pts[best];
+        queue.splice(trunks.length, 0, {
+          x: node.x, z: node.z,
+          dir: Math.atan2(lb.to[1] - node.z, lb.to[0] - node.x),
+          len: Math.hypot(lb.to[0] - node.x, lb.to[1] - node.z),
+          w0: node.w * lb.w, level: 1,
+        });
+        node.w *= 1.15;
+      }
+    }
     segs.push(...mySegs);
     branches.push(pts);
     levels.push(level);
@@ -396,7 +429,12 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     end: ndcToPlane(cam, canopyDy, m[2], m[3]),
     w0: m[4],
   }));
-  const { branches, levels: branchLevels } = growBranches(rand, trunks, sky, (x, z) => {
+  const { branches, levels: branchLevels } = growBranches(
+    rand,
+    trunks,
+    params.limbs.map((l) => ({ ...l, to: ndcToPlane(cam, canopyDy, l.to[0], l.to[1]) })),
+    sky,
+    (x, z) => {
     const [nx, ny] = planeToNdc(cam, canopyDy, x, z);
     return Math.abs(nx) < 1.5 && Math.abs(ny) < 1.5;
   });
@@ -498,7 +536,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
         if (!inFrame(x, z, 0)) continue;
         // 叶丛越薄越容易裂；贴着主干和一级枝的一两块砖不许裂，细枝不算
         const [tn] = thickAt(x, z);
-        const sc = (1 - tn) * smooth01(0.15, 0.4, skeleton(x, z).dist);
+        const sc = (1 - tn) * smooth01(0.1, 0.28, skeleton(x, z).dist);
         if (sc >= params.scarpThin) cands.push({ x, z, sc });
       }
     }
@@ -541,7 +579,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   };
   // 贴着骨架的一两块砖压平：乘在同一个 h 上，g 仍然是最终 h 的梯度
   const hRaw = (x: number, z: number) =>
-    scarpH(x, z) * smooth01(0.08, 0.45, skeleton(x, z).dist) + bumps(x, z);
+    scarpH(x, z) * smooth01(0.05, 0.3, skeleton(x, z).dist) + bumps(x, z);
 
   // 4. 格子：全局正三角形网格，区域内每格一块砖
   const s = params.side;
