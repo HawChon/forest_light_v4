@@ -125,12 +125,14 @@ const brickUniforms = {
   uThick: { value: null as THREE.Texture | null },
   uThickRect: { value: new THREE.Vector4() },
   uSunGain: { value: 0.14 },
+  uBleed: { value: 0.45 },
+  uBranchCol: { value: rgb(PALETTE.branch) },
   uJitGain: { value: 0.07 },
 };
 
 {
   const t = layout.thickTex;
-  const tex = new THREE.DataTexture(t.data, t.size, t.size, THREE.RGFormat, THREE.UnsignedByteType);
+  const tex = new THREE.DataTexture(t.data, t.size, t.size, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.minFilter = tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   brickUniforms.uThick.value = tex;
@@ -165,6 +167,12 @@ const brickUniforms = {
 // ---------- 枝条剪影 ----------
 
 let branchMesh: THREE.Mesh | null = null;
+const branchUniforms = {
+  ...shared,
+  uColor: { value: rgb(PALETTE.branch) },
+  uSide: { value: SIDE },
+  uTipFade: { value: 1 },
+};
 
 /**
  * 枝条的剪影：每一节是一个直边的梯形（各用自己的法向，不做平滑），
@@ -172,9 +180,11 @@ let branchMesh: THREE.Mesh | null = null;
  */
 function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
   const pos: number[] = [];
+  const fade: number[] = [];
   const idx: number[] = [];
-  const quad = (a: number[], b: number[], c: number[], d: number[]) => {
+  const quad = (a: number[], b: number[], c: number[], d: number[], fa: number, fb: number) => {
     const k = pos.length / 3;
+    fade.push(fa, fa, fb, fb);
     pos.push(a[0], y, a[1], b[0], y, b[1], c[0], y, c[1], d[0], y, d[1]);
     idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
   };
@@ -187,12 +197,14 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
       quad(
         [a.x + nx * a.w, a.z + nz * a.w], [a.x - nx * a.w, a.z - nz * a.w],
         [b.x + nx * b.w, b.z + nz * b.w], [b.x - nx * b.w, b.z - nz * b.w],
+        a.f ?? 0, b.f ?? 0,
       );
       if (i > 0) {
         // 折点：八边形，转一个和这一节有关的角度，免得各处的棱角一个样
         const k = pos.length / 3;
         const rot = Math.atan2(tz, tx) + Math.PI / 8;
         pos.push(a.x, y, a.z);
+        for (let q = 0; q < 9; q++) fade.push(a.f ?? 0);
         for (let q = 0; q < 8; q++) {
           const ang = rot + (q * Math.PI) / 4;
           pos.push(a.x + Math.cos(ang) * a.w, y, a.z + Math.sin(ang) * a.w);
@@ -203,6 +215,7 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('aFade', new THREE.Float32BufferAttribute(fade, 1));
   geo.setIndex(idx);
   return geo;
 }
@@ -211,7 +224,9 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
   const mat = new THREE.ShaderMaterial({
     vertexShader: S.flatVert,
     fragmentShader: S.flatFrag,
-    uniforms: { ...shared, uColor: { value: rgb(PALETTE.branch) } },
+    uniforms: branchUniforms,
+    transparent: true,
+    depthWrite: false,
     side: THREE.DoubleSide,
     // 枝条离镜头更近，永远画在砖块前面：高度场有升有降之后，
     // 下沉的砖可能低于枝条所在的平面，不能让它们盖住枝条
@@ -341,6 +356,8 @@ gui.add(brickUniforms.uGrain, 'value', 0, 0.3, 0.005).name('纸纹');
 gui.add(brickUniforms.uShade, 'value', 0, 0.4, 0.005).name('上层叶影');
 gui.add(brickUniforms.uShadeTilt, 'value', 0, 1.5, 0.01).name('叶影随倾斜滑动');
 gui.add(brickUniforms.uTiltGain, 'value', 0, 1.5, 0.01).name('倾角提亮');
+gui.add(branchUniforms.uTipFade, 'value', 0, 1, 0.01).name('枝梢化开');
+gui.add(brickUniforms.uBleed, 'value', 0, 1, 0.01).name('枝梢渗染');
 
 // ---------- 里程碑截图（仅开发时） ----------
 // 输出一张 2×2：上排 参考图 | 本作，下排是各自的灰度版。存进 screenshots/。

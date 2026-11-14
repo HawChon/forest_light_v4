@@ -89,6 +89,8 @@ uniform float uShade;   // 上层叶影的明暗幅度
 uniform float uTime;
 uniform float uDebug;   // 1：只标出“极薄”的像素；2：标出全部砖块像素
 uniform vec3 uC5;       // “极薄”
+uniform float uBleed;   // 枝梢渗染的浓度
+uniform vec3 uBranchCol;
 
 vec3 ramp(float t) {
   t = clamp(t, 0.0, 1.0) * 4.0;
@@ -152,7 +154,7 @@ float canopyShade() {
 
 void main() {
   // 水彩晕染：砖内的薄度 = 单砖值与连续厚度场的混合，颜色在砖内缓变并延续到邻砖
-  vec2 field = texture2D(uThick, (vPlane - uThickRect.xy) * uThickRect.zw).rg;
+  vec3 field = texture2D(uThick, (vPlane - uThickRect.xy) * uThickRect.zw).rgb;
   float thin = mix(vBrick.x, 1.0 - field.r, uWash);
   float branch = mix(vJit.z, field.g, 0.5 * uWash);   // 枝条阴影更多按整块砖取，免得像一圈模糊的投影
   float lit = vBrick.z;
@@ -168,6 +170,17 @@ void main() {
   col = mix(col, uWarm, 0.25 * lit * smoothstep(0.5, 1.0, T));
   float sh = canopyShade();
   col *= 1.0 + uShade * sh;                      // 乘法压暗，暗部保住饱和度
+
+  // 枝梢渗染：收尖的末梢两侧，墨色按小三角格子一块块染进砖里，越靠外越稀。
+  // 染的是砖，缝里露出的天空不受影响。
+  {
+    vec2 q = vPlane / (uSide * 0.5);
+    float tv = q.y / 0.8660254, tu = q.x - 0.5 * tv;
+    vec2 tc = floor(vec2(tu, tv)), tf = vec2(tu, tv) - tc;
+    float cell = hash(tc * 0.731 + vec2(step(1.0, tf.x + tf.y) * 0.37 + 5.0, 8.55));
+    float keep = smoothstep(0.42, 0.5, 0.5 * cell + 0.2 * vnoise(vPlane / uSide * 2.3) + 0.6 * field.b);
+    col = mix(col, uBranchCol * 1.6, uBleed * smoothstep(0.0, 0.5, field.b) * (0.4 + 0.6 * field.b) * keep);
+  }
 
   // “极薄”：只有处在上层叶影的亮处、且自身有明显倾角（约 27° 起）的地方才到这一档，
   // 让最亮的砖接上天空。拱度和乱度为 0 时 lit = 0，这一档完全消失。
@@ -189,16 +202,51 @@ void main() {
 `;
 
 export const flatVert = /* glsl */ `
+attribute float aFade;
+varying float vFade;
+varying vec2 vPos;
 void main() {
+  vFade = aFade;
+  vPos = position.xz;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
 
+// 枝条剪影。收尖的末梢往树冠里化开：不是均匀变淡，
+// 而是被噪声一块块啃掉（一层按小三角格子取值，一层连续）。
 export const flatFrag = /* glsl */ `
 uniform vec3 uColor;
 uniform float uMask;
+uniform float uSide;
+uniform float uTipFade;
+varying float vFade;
+varying vec2 vPos;
+
+float hash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+             mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+float triHash(vec2 p, float s) {
+  float v = p.y / (s * 0.8660254);
+  float u = p.x / s - 0.5 * v;
+  vec2 c = floor(vec2(u, v));
+  vec2 f = vec2(u, v) - c;
+  return hash(c * 0.731 + vec2(step(1.0, f.x + f.y) * 0.37 + 5.0, 8.55));
+}
+
 void main() {
-  gl_FragColor = vec4(uColor * (1.0 - uMask), 1.0);
+  float n = 0.55 * triHash(vPos, uSide * 0.5) + 0.45 * vnoise(vPos / uSide * 3.1);
+  float f = vFade * uTipFade;
+  // f = 0 处完全不透；越往梢上，噪声低的地方先被啃掉，最后只剩零星几点
+  float a = smoothstep(0.0, 0.22, n + 0.5 - 1.25 * f) * (1.0 - 0.35 * f);
+  gl_FragColor = vec4(uColor * (1.0 - uMask), a);
 }
 `;
 

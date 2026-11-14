@@ -37,6 +37,8 @@ export interface LayoutParams {
   branchShadow: number;
   /** 随机倾斜的最大角度（度） */
   randTiltDeg: number;
+  /** 枝梢的墨色往两侧叶丛里渗多远（米） */
+  tipBleed: number;
   /** 主干：每根是 [起点 NDC x, y, 终点 NDC x, y, 根部半宽（米）] */
   mains: [number, number, number, number, number][];
   /** 天空留白的边界：屏幕上从 A 到 B 的一条线（NDC），左下一侧是天空 */
@@ -60,6 +62,7 @@ export const defaultParams: LayoutParams = {
   thickFreq: 0.55,
   branchShadow: 0.5,
   randTiltDeg: 8,
+  tipBleed: 0.14,
   mains: [
     [1.25, 1.15, -0.85, 0.62, 0.15],
     [1.3, 0.8, -0.5, -0.12, 0.16],
@@ -70,6 +73,8 @@ export const defaultParams: LayoutParams = {
 };
 
 export interface BranchPoint {
+  /** 末梢化开的程度：0 = 实，1 = 梢尖（只有收尖的枝条末段大于 0） */
+  f?: number;
   x: number;
   z: number;
   /** 半宽 */
@@ -113,7 +118,7 @@ export interface Layout {
   /** 每根枝条的级别：0 主干，1、2 逐级分叉，3 末梢短枝 */
   branchLevels: number[];
   clusters: Cluster[];
-  /** 厚度场的贴图（双通道，0..255：噪声厚度、枝条阴影），覆盖基准面内 [minX,maxX]×[minZ,maxZ] */
+  /** 厚度场的贴图（RGBA，0..255：噪声厚度、枝条阴影、枝梢渗染、空），覆盖基准面内 [minX,maxX]×[minZ,maxZ] */
   thickTex: { data: Uint8Array; size: number; minX: number; minZ: number; maxX: number; maxZ: number };
   stats: LayoutStats;
 }
@@ -342,6 +347,15 @@ function growBranches(
       if (m >= 2) pts[m - 1].w *= 0.6;
       tip.w = Math.min(tip.w, 0.006);
     }
+    // 收尖的末梢往树冠里化开：沿枝条从 0（实）渐变到 1（梢尖）。
+    // 末端还要岔出短枝的（没收尖）不化。
+    if (tip.w <= 0.0061) {
+      const acc = [0];
+      for (let i = 1; i < pts.length; i++) acc.push(acc[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+      const total = acc[acc.length - 1];
+      const span = Math.min(total * 0.7, 0.9);
+      for (let i = 0; i < pts.length; i++) pts[i].f = clamp01((acc[i] - (total - span)) / span);
+    }
     segs.push(...mySegs);
     branches.push(pts);
     levels.push(level);
@@ -525,15 +539,36 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   const k0 = Math.floor(minX / s) - 1, k1 = Math.ceil(maxX / s) + 1;
 
   // 同一张厚度场烘成贴图（R：噪声厚度，G：枝条阴影），给片元着色器在砖内连续采样
-  const TEX = 256;
-  const thickData = new Uint8Array(TEX * TEX * 2);
+  const TEX = 448;
+  // 第三个通道：枝梢渗进叶丛的墨色。只在收尖的末梢两侧一小圈，越往梢上越宽。
+  const tipSegs: { a: BranchPoint; b: BranchPoint }[] = [];
+  for (const pl of branches) {
+    for (let i = 0; i < pl.length - 1; i++) if ((pl[i + 1].f ?? 0) > 0) tipSegs.push({ a: pl[i], b: pl[i + 1] });
+  }
+  const stainAt = (x: number, z: number) => {
+    let best = 0;
+    for (const { a, b } of tipSegs) {
+      const ex = b.x - a.x, ez = b.z - a.z;
+      const t = clamp01(((x - a.x) * ex + (z - a.z) * ez) / (ex * ex + ez * ez));
+      const d = Math.hypot(x - a.x - ex * t, z - a.z - ez * t);
+      if (d > 0.3) continue;
+      const f = (a.f ?? 0) + ((b.f ?? 0) - (a.f ?? 0)) * t;
+      const reach = params.tipBleed * Math.min(1, f * 2.2) + 0.01;
+      const v = Math.min(1, f / 0.3) * clamp01(1 - (d - (a.w + (b.w - a.w) * t)) / reach);
+      if (v > best) best = v;
+    }
+    return best;
+  };
+  const thickData = new Uint8Array(TEX * TEX * 4);
   for (let j = 0; j < TEX; j++) {
     for (let i = 0; i < TEX; i++) {
       const x = minX + ((i + 0.5) / TEX) * (maxX - minX);
       const z = minZ + ((j + 0.5) / TEX) * (maxZ - minZ);
       const [tn, tb] = thickAt(x, z);
-      thickData[(j * TEX + i) * 2] = Math.round(tn * 255);
-      thickData[(j * TEX + i) * 2 + 1] = Math.round(tb * 255);
+      thickData[(j * TEX + i) * 4] = Math.round(tn * 255);
+      thickData[(j * TEX + i) * 4 + 1] = Math.round(tb * 255);
+      thickData[(j * TEX + i) * 4 + 2] = Math.round(stainAt(x, z) * 255);
+      thickData[(j * TEX + i) * 4 + 3] = 255;
     }
   }
 
