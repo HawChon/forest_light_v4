@@ -94,20 +94,9 @@ const shared = {
 
 // ---------- 砖块 ----------
 
-// 可用 ?side=0.26 临时改砖的大小做对比（陡坎的尺寸按同样比例缩放）
+// 可用 ?side=0.37 临时改砖的边长做对比。厚度场和高度场的尺度按米定，不跟着砖变
 const SIDE = Number(query.get('side') ?? defaultParams.side);
-const kSide = SIDE / defaultParams.side;
-const layout = buildLayout(
-  {
-    ...defaultParams,
-    side: SIDE,
-    scarpSpacing: defaultParams.scarpSpacing * kSide,
-    scarpCore: defaultParams.scarpCore * kSide,
-    scarpLength: defaultParams.scarpLength * kSide,
-  },
-  CAM,
-  CANOPY_Y - CAM.height,
-);
+const layout = buildLayout({ ...defaultParams, side: SIDE }, CAM, CANOPY_Y - CAM.height);
 console.info('[layout]', layout.stats);
 
 const brickUniforms = {
@@ -175,6 +164,8 @@ const brickUniforms = {
 
 // ---------- 枝条剪影 ----------
 
+let branchMesh: THREE.Mesh | null = null;
+
 function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
   const pos: number[] = [];
   const idx: number[] = [];
@@ -210,10 +201,10 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
     // 下沉的砖可能低于枝条所在的平面，不能让它们盖住枝条
     depthTest: false,
   });
-  const mesh = new THREE.Mesh(ribbonGeometry(layout.branches, BRANCH_Y), mat);
-  mesh.renderOrder = 10;
-  mesh.frustumCulled = false;
-  scene.add(mesh);
+  branchMesh = new THREE.Mesh(ribbonGeometry(layout.branches, BRANCH_Y), mat);
+  branchMesh.renderOrder = 10;
+  branchMesh.frustumCulled = false;
+  scene.add(branchMesh);
 }
 
 // ---------- 后期：选择性辉光 ----------
@@ -391,6 +382,38 @@ function thinFraction(archDeg: number, chaos: number): number {
   return count(1) / Math.max(1, count(2));
 }
 
+/**
+ * 发丝缝检查：藏起枝条，把砖画成纯色，数树冠内部（四周 r 像素处都是砖）不是纯砖色的像素。
+ * 返回 [漏光像素数, 砖块像素数]。可顺手把这一帧存成图。
+ */
+async function leak(archDeg: number, chaos: number, r = 6, saveAs?: string): Promise<[number, number]> {
+  if (branchMesh) branchMesh.visible = false;
+  const { canvas, ctx } = renderFrame(archDeg, chaos, false, 2);
+  if (branchMesh) branchMesh.visible = true;
+  const W = SHOT_W, H = SHOT_H;
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  const solid = (x: number, y: number) => d[(y * W + x) * 4 + 1] < 3;
+  let n = 0, bricks = 0;
+  for (let y = r; y < H - r; y++) {
+    for (let x = r; x < W - r; x++) {
+      if (solid(x, y)) { bricks++; continue; }
+      if (solid(x - r, y) && solid(x + r, y) && solid(x, y - r) && solid(x, y + r)) {
+        n++;
+        const i = (y * W + x) * 4;
+        d[i] = 0; d[i + 1] = 255; d[i + 2] = 0;
+      }
+    }
+  }
+  if (saveAs) {
+    ctx.putImageData(img, 0, 0);
+    const out = new OffscreenCanvas(W, H);
+    out.getContext('2d')!.drawImage(canvas, 0, 0);
+    await save(saveAs, out);
+  }
+  return [n, bricks];
+}
+
 async function shot(name: string, archDeg: number, chaos: number, bloom: boolean, sunInside = false): Promise<ShotStats> {
   const W = SHOT_W, H = SHOT_H;
   const { canvas: ours, ctx: octx } = renderFrame(archDeg, chaos, bloom, 0, sunInside ? SUN_IN : SUN_OUT);
@@ -435,7 +458,7 @@ async function shot(name: string, archDeg: number, chaos: number, bloom: boolean
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render,
+      params, layout, shot, crop, thinFraction, render, leak,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });

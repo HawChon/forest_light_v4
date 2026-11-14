@@ -26,9 +26,10 @@ varying vec4 vShadeOff;   // 两层叶影各自的整块偏移（每块砖一个
 void main() {
   // 倾斜向量 t = 曲面 + 随机（风在 M2 加在这里）
   // 乱度随坡度变化：平坦处几乎不动（0.2），陡坡上把倾斜方向散开。
-  // 拱度为 0 时只剩 0.2 倍的随机倾斜（不到 1°），仍然闭合。
+  // 那 0.2 的底数随拱度一起归零：哪怕不到 1° 的随机倾斜，斜着看也会露出发丝缝。
   float slopeMag = uArch * length(aSurf.yz);
-  vec2 t = -uArch * aSurf.yz + uChaos * aRand.xy * (0.2 + uChaosSlope * slopeMag);
+  float base = 0.2 * smoothstep(0.0, 0.14, uArch);   // 拱度约 8° 起才有完整的底数
+  vec2 t = -uArch * aSurf.yz + uChaos * aRand.xy * (base + uChaosSlope * slopeMag);
   vec3 ni = normalize(vec3(t.x, 1.0, t.y));
 
   // 把 n=(0,1,0) 转到 ni 的旋转（Rodrigues），转轴 n × ni

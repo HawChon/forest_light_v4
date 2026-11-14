@@ -47,9 +47,9 @@ export interface LayoutParams {
 
 export const defaultParams: LayoutParams = {
   seed: 20261111,
-  side: 0.37,
+  side: 0.37 * (2 / 3),
   clusterR: [1.0, 1.8],
-  fringeBricks: 4,
+  fringeBricks: 6,
   scarpThin: 0.25,
   scarpSpacing: 1.7,
   scarpInset: 0.5,
@@ -473,7 +473,9 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
 
         const ang = rAng * Math.PI * 2;
         const mag = maxTilt * Math.sqrt(rMag);
-        cell.push(cx, cz, flip, (flip === 1 ? 0 : 0.0012) + rOff * 0.0008);
+        // 防共面闪烁的法向微偏移：只要盖过深度精度就够（0.1 毫米量级）。
+        // 再大的话，斜着看时相邻两砖的高低差会露出一条发丝缝。
+        cell.push(cx, cz, flip, (flip === 1 ? 0 : 0.00012) + rOff * 0.00006);
         surfRaw.push(h, gx, gz);
         randOut.push(Math.cos(ang) * mag, Math.sin(ang) * mag, thick, branchShade);
         jitter.push(rLum * 2 - 1, rHue * 2 - 1);
