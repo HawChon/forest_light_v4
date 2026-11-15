@@ -52,9 +52,19 @@ const params = {
   vignette: 0.16,
   /** 太阳缓慢漂移的幅度（NDC） */
   sunDrift: 0.03,
-  /** 测试用：给全体砖加一个统一的倾斜。方向以“朝太阳”为 0°，180° 是背着太阳 */
-  testTiltDeg: 0,
-  testTiltAz: 0,
+  /** 风的整体缩放（以后是用户的“风”滑杆） */
+  wind: 1,
+  /** 波长，以画面在风向上的跨度为 1 */
+  waveLen: 0.75,
+  /** 一道波扫过画面要多久（秒） */
+  waveSweep: 5,
+  /** 枝梢比枝干晚多少（占一个周期的比例） */
+  tipLag: 0.08,
+  /** 最软的砖的最大摆角、明暗波的虚拟倾斜（度） */
+  geoDeg: 32,
+  virtDeg: 12,
+  /** 调试：不要起伏，一直吹 */
+  steady: false,
   /** 截图时把时间定住，保证每次出图一致 */
   frozenTime: null as number | null,
 };
@@ -147,7 +157,12 @@ const brickUniforms = {
   uThickContrast: { value: 0.25 },
   uBranchCol: { value: rgb(PALETTE.branch) },
   uJitGain: { value: 0.15 },
-  uWind: { value: new THREE.Vector2() },
+  uWindDir: { value: new THREE.Vector2(1, 0) },
+  uWave: { value: new THREE.Vector4() },
+  uWindAmt: { value: 1 },
+  uGeo: { value: 0 },
+  uVirt: { value: 0 },
+  uSteady: { value: 0 },
   uDirGain: { value: 0.08 },
 };
 
@@ -174,7 +189,7 @@ const brickUniforms = {
   geo.setAttribute('aSurf', new THREE.InstancedBufferAttribute(layout.surf, 3));
   geo.setAttribute('aRand', new THREE.InstancedBufferAttribute(layout.rand, 4));
   geo.setAttribute('aJit', new THREE.InstancedBufferAttribute(layout.jitter, 2));
-  geo.setAttribute('aSoft', new THREE.InstancedBufferAttribute(layout.soft, 1));
+  geo.setAttribute('aSoft', new THREE.InstancedBufferAttribute(layout.soft, 2));
   const mat = new THREE.ShaderMaterial({
     vertexShader: S.brickVert,
     fragmentShader: S.brickFrag,
@@ -349,6 +364,31 @@ const mixPass = new ShaderPass(
 );
 finalComposer.addPass(mixPass);
 
+// ---------- 风 ----------
+// 风向：主干指向枝梢（各主干首尾连线的平均方向）。sMin、sMax：画面里的砖在风向上的范围。
+
+const WIND = (() => {
+  let x = 0, z = 0;
+  layout.branches.forEach((b, i) => {
+    if (layout.branchLevels[i] !== 0) return;
+    const a = b[0], e = b[b.length - 1];
+    const l = Math.hypot(e.x - a.x, e.z - a.z) || 1;
+    x += (e.x - a.x) / l;
+    z += (e.z - a.z) / l;
+  });
+  const l = Math.hypot(x, z) || 1;
+  const dx = x / l, dz = z / l;
+  let sMin = Infinity, sMax = -Infinity;
+  for (let i = 0; i < layout.count; i++) {
+    const p = layout.cell[i * 4] * dx + layout.cell[i * 4 + 1] * dz;
+    sMin = Math.min(sMin, p);
+    sMax = Math.max(sMax, p);
+  }
+  return { dx, dz, sMin, sMax };
+})();
+/** 铺平时风跟着归零 */
+let windFade = 1;
+
 function setSize(w: number, h: number, pixelRatio: number) {
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(w, h, false);
@@ -378,10 +418,19 @@ function render() {
     .sub(camera.position)
     .normalize();
   {
-    const d = brickUniforms.uSunDir.value;
-    const az = Math.atan2(d.z, d.x) + THREE.MathUtils.degToRad(params.testTiltAz);
-    const m = Math.tan(THREE.MathUtils.degToRad(params.testTiltDeg));
-    brickUniforms.uWind.value.set(Math.cos(az) * m, Math.sin(az) * m);
+    const rad = THREE.MathUtils.degToRad;
+    const span = WIND.sMax - WIND.sMin;
+    brickUniforms.uWindDir.value.set(WIND.dx, WIND.dz);
+    brickUniforms.uWave.value.set(
+      (2 * Math.PI) / (params.waveLen * span),
+      span / params.waveSweep,
+      WIND.sMin,
+      2 * Math.PI * params.tipLag,
+    );
+    brickUniforms.uWindAmt.value = params.wind * windFade;
+    brickUniforms.uGeo.value = rad(params.geoDeg);
+    brickUniforms.uVirt.value = Math.tan(rad(params.virtDeg));
+    brickUniforms.uSteady.value = params.steady ? 1 : 0;
   }
   brickUniforms.uTime.value = time;
   dustUniforms.uTime.value = time;
@@ -442,6 +491,7 @@ function stepFlatten() {
   }
   params.archDeg = flatten.arch * k;
   params.chaos = flatten.chaos * k;
+  windFade = k;
 }
 flatBtn?.addEventListener('click', startFlatten);
 renderer.setAnimationLoop(() => {
@@ -456,6 +506,16 @@ const sunCtl = {
 
 const gui = new GUI({ title: 'M2' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
+{
+  const f = gui.addFolder('风');
+  f.add(params, 'wind', 0, 1.5, 0.01).name('风（整体）');
+  f.add(params, 'steady').name('一直吹（不要起伏）');
+  f.add(params, 'waveLen', 0.3, 1.5, 0.01).name('波长（画面跨度的倍数）');
+  f.add(params, 'waveSweep', 2, 10, 0.1).name('波扫过画面 (秒)');
+  f.add(params, 'tipLag', 0, 0.25, 0.005).name('枝梢滞后（周期的比例）');
+  f.add(params, 'geoDeg', 0, 45, 0.5).name('软处最大摆角 (°)');
+  f.add(params, 'virtDeg', 0, 30, 0.5).name('明暗波幅度 (°)');
+}
 gui.add(sunCtl, 'inside').name('太阳在留白里').onChange(sunCtl.apply);
 gui.add(params, 'archDeg', 0, 60, 0.5).name('拱度 α_max (°)').listen();
 gui.add(params, 'chaos', 0, 2, 0.01).name('乱度 c_rand').listen();
@@ -469,8 +529,6 @@ gui.add(params, 'film', 0, 0.15, 0.005).name('胶片颗粒');
 gui.add(params, 'vignette', 0, 0.5, 0.01).name('暗角');
 gui.add(params, 'sunDrift', 0, 0.1, 0.005).name('太阳漂移');
 gui.add(brickUniforms.uDirGain, 'value', 0, 0.2, 0.005).name('带方向的明暗');
-gui.add(params, 'testTiltDeg', 0, 40, 0.5).name('测试：统一倾斜 (°)');
-gui.add(params, 'testTiltAz', -180, 180, 5).name('测试：倾斜方向 (0=朝太阳)');
 gui.add(brickUniforms.uWash, 'value', 0, 1, 0.01).name('晕染（片元占比）');
 gui.add(brickUniforms.uGrain, 'value', 0, 0.3, 0.005).name('纸纹');
 gui.add(brickUniforms.uShade, 'value', 0, 0.4, 0.005).name('上层叶影');
@@ -493,11 +551,14 @@ interface ShotStats { p01: number; p50: number; p99: number }
 const SHOT_W = 1600, SHOT_H = 900;
 
 /** 按给定参数渲染一帧 1600×900，拷到 2D 画布上。 */
+/** 截图用的时间（秒）和风的大小。默认无风，保证里程碑截图和几何检查前后可比 */
+const shotCtl = { time: 0, wind: 0 };
+
 function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0, sun: [number, number] = SUN_OUT) {
   const saved = { ...params };
   const savedSun = sunBase.clone();
   sunBase.set(...sun);
-  Object.assign(params, { archDeg, chaos, bloom, frozenTime: 0 });
+  Object.assign(params, { archDeg, chaos, bloom, frozenTime: shotCtl.time, wind: shotCtl.wind, steady: true });
   brickUniforms.uDebug.value = debug;
   setSize(SHOT_W, SHOT_H, 1);
   render();
@@ -627,7 +688,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, brickUniforms, WIND,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
