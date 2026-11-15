@@ -287,12 +287,41 @@ void main() {
 }
 `;
 
+// 光芒的角向图案：绕太阳一圈的低频噪声，取出几道宽窄不一的光束，缓慢游移。
+// 合成和微尘共用，所以微尘飘进光束里会亮起来。
+export const rayChunk = /* glsl */ `
+float rayHash(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+float rayNoise(float x) {
+  float i = floor(x), f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(rayHash(i), rayHash(i + 1.0), f);
+}
+// d：从太阳指向该点的屏幕向量（已按宽高比校正）
+float rayPattern(vec2 d, float time) {
+  float a = atan(d.y, d.x);
+  float n = 0.6 * rayNoise(a * 7.0 + time * 0.021) + 0.4 * rayNoise(a * 17.0 - time * 0.034 + 9.0);
+  return smoothstep(0.38, 0.78, n);
+}
+`;
+
 export const mixFrag = /* glsl */ `
 uniform sampler2D tDiffuse;
 uniform sampler2D tBloom;
 uniform float uStrength;
 uniform vec3 uTint;
+uniform vec2 uSun;        // 太阳的屏幕位置 (NDC)
+uniform float uAspect;
+uniform float uTime;
+uniform float uRays;      // 光芒强度
+uniform float uFilm;      // 胶片颗粒
+uniform float uVignette;  // 暗角
 varying vec2 vUv;
+${rayChunk}
+float hash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 void main() {
   vec3 base = texture2D(tDiffuse, vUv).rgb;
   vec3 glow = texture2D(tBloom, vUv).rgb;
@@ -302,7 +331,96 @@ void main() {
   // 枝条剪影几乎不吃辉光，保住画面最暗处
   float w = room * room * (0.25 + 0.75 * smoothstep(0.06, 0.3, lum));
   vec3 col = base + glow * uTint * uStrength * w;
+
+  vec2 ndc = vUv * 2.0 - 1.0;
+  vec2 dSun = (ndc - uSun) * vec2(uAspect, 1.0);
+
+  // 光芒：屏幕空间。从每个像素朝太阳走一段，累计路上露出的天空（辉光源那一遍的结果），
+  // 所以光是从留白和缝里漏出来、背着太阳往外散的；再乘上角向图案分成几道。
+  if (uRays > 0.0) {
+    vec2 sunUv = uSun * 0.5 + 0.5;
+    vec2 dir = vUv - sunUv;
+    float jit = hash(gl_FragCoord.xy + 3.7);
+    float acc = 0.0, tot = 0.0, wt = 1.0;
+    for (int i = 0; i < 24; i++) {
+      float f = 1.0 - 0.85 * (float(i) + jit) / 24.0;
+      vec3 sm = texture2D(tBloom, sunUv + dir * f).rgb;
+      acc += min(dot(sm, vec3(0.333)), 1.0) * wt;
+      tot += wt;
+      wt *= 0.95;
+    }
+    float shaft = acc / tot;
+    float fall = exp(-length(dSun) * 0.75);
+    float beams = 0.25 + 0.75 * rayPattern(dSun, uTime);
+    col += uTint * uRays * shaft * beams * fall * (0.35 + 0.65 * room);
+  }
+
+  // 暗角：太阳那一角不压
+  float r = length((vUv - 0.5) * vec2(uAspect, 1.0)) / length(vec2(uAspect, 1.0) * 0.5);
+  float away = 1.0 - exp(-dot(dSun, dSun) * 0.5);
+  col *= 1.0 - uVignette * smoothstep(0.45, 1.05, r) * away;
+
+  // 胶片颗粒：每秒换 12 次，幅度很小，中间调最明显
+  float t = floor(uTime * 12.0);
+  float g = hash(gl_FragCoord.xy + vec2(t * 37.0, t * 17.0)) - 0.5;
+  col += uFilm * g * (0.4 + 0.6 * (1.0 - abs(2.0 * lum - 1.0)));
+
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+`;
+
+// 微尘：和砖同形的小三角片，从树冠边缘零星脱落，缓慢下落、飘动、旋转。
+// 位置完全由时间和种子算出，不存状态。
+export const dustVert = /* glsl */ `
+attribute vec4 aSeed;
+attribute vec2 aStart;    // 脱落处的面内坐标
+uniform float uTime, uY0, uAspect;
+uniform vec2 uSun;
+varying float vAlpha;
+varying float vGlow;
+${rayChunk}
+void main() {
+  float period = 15.0 + 16.0 * aSeed.x;
+  float life = uTime / period + aSeed.y;
+  float ph = fract(life);
+  float cyc = floor(life);
+  // 每一轮换一个落点偏移
+  vec2 jit = vec2(rayHash(cyc + aSeed.z * 31.0), rayHash(cyc * 1.7 + aSeed.w * 57.0)) - 0.5;
+  float fall = 1.3 + 1.5 * aSeed.z;
+  vec2 driftDir = normalize(vec2(-0.8, 0.35) + (aSeed.xy - 0.5));
+  vec2 side = vec2(-driftDir.y, driftDir.x);
+  vec2 xz = aStart + 0.7 * jit + driftDir * (0.9 * ph) + side * 0.16 * sin(ph * 9.0 + aSeed.w * 6.28);
+  vec3 center = vec3(xz.x, uY0 - 0.15 - fall * ph * (0.6 + 0.4 * ph), xz.y);
+
+  // 绕一根固定的斜轴慢转
+  vec3 k = normalize(vec3(aSeed.x - 0.5, 0.35, aSeed.w - 0.5));
+  float ang = uTime * (0.35 + 0.9 * aSeed.y) + aSeed.z * 6.28;
+  float size = 0.28 + 0.3 * aSeed.w;
+  vec3 v = position * size;
+  v = v * cos(ang) + cross(k, v) * sin(ang) + k * dot(k, v) * (1.0 - cos(ang));
+  vec3 n = vec3(0.0, 1.0, 0.0);
+  n = n * cos(ang) + cross(k, n) * sin(ang) + k * dot(k, n) * (1.0 - cos(ang));
+
+  gl_Position = projectionMatrix * viewMatrix * vec4(center + v, 1.0);
+  vec4 cc = projectionMatrix * viewMatrix * vec4(center, 1.0);
+  vec2 d = (cc.xy / cc.w - uSun) * vec2(uAspect, 1.0);
+  // 离太阳近、又正好在一道光里的最亮；片子转到侧对镜头时暗下去
+  vGlow = exp(-dot(d, d) / 2.2) * (0.3 + 0.7 * rayPattern(d, uTime)) * (0.45 + 0.55 * abs(n.y));
+  vAlpha = smoothstep(0.0, 0.07, ph) * (1.0 - smoothstep(0.65, 1.0, ph));
+}
+`;
+
+export const dustFrag = /* glsl */ `
+uniform vec3 uLeaf, uCore;
+uniform float uMask;
+uniform float uDust;
+varying float vAlpha;
+varying float vGlow;
+void main() {
+  vec3 col = mix(uLeaf, uCore, clamp(vGlow * 1.4, 0.0, 1.0));
+  // 辉光源那一遍：只有被光照亮的那部分发光
+  col = mix(col, col * vGlow * 0.8, uMask);
+  gl_FragColor = vec4(col, vAlpha * uDust * (0.55 + 0.45 * vGlow));
 }
 `;
 

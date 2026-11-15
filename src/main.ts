@@ -4,7 +4,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import GUI from 'lil-gui';
-import { buildLayout, defaultParams, type CameraSpec, type Polyline } from './layout.ts';
+import { buildLayout, defaultParams, planeToNdc, type CameraSpec, type Polyline } from './layout.ts';
 import * as S from './shaders.ts';
 
 // ---------- 常量：镜头、色板 ----------
@@ -43,6 +43,15 @@ const params = {
   chaos: 0.5,
   bloom: true,
   bloomStrength: 0.3,
+  /** 光芒强度（屏幕空间，跟辉光一起开关） */
+  rays: 0.22,
+  /** 微尘的不透明度，0 = 关 */
+  dust: 0.9,
+  /** 胶片颗粒、暗角 */
+  film: 0.035,
+  vignette: 0.16,
+  /** 太阳缓慢漂移的幅度（NDC） */
+  sunDrift: 0.03,
   /** 截图时把时间定住，保证每次出图一致 */
   frozenTime: null as number | null,
 };
@@ -64,6 +73,8 @@ const scene = new THREE.Scene();
 // 太阳的两个候选位置：画面外一点（默认）、留白里面
 const SUN_OUT: [number, number] = [-0.92, -1.08];
 const SUN_IN: [number, number] = [-0.7, -0.58];
+/** 太阳的基准位置；实际位置 = 基准 + 缓慢漂移，每帧在 render() 里算 */
+const sunBase = new THREE.Vector2(...SUN_OUT);
 const sunNdc = new THREE.Vector2(...SUN_OUT);
 const shared = {
   uMask: { value: 0 },
@@ -243,6 +254,63 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
   scene.add(branchMesh);
 }
 
+// ---------- 微尘 ----------
+// 少量和砖同形的小三角片，从树冠靠留白的边缘零星脱落。
+
+const dustUniforms = {
+  ...shared,
+  uTime: { value: 0 },
+  uY0: { value: CANOPY_Y },
+  uDust: { value: 1 },
+  uLeaf: { value: rgb(PALETTE.brick[3]) },
+  uCore: { value: rgb(PALETTE.sunCore) },
+};
+let dustMesh: THREE.InstancedMesh | null = null;
+{
+  const DUST = 26;
+  // 脱落处：屏幕上离留白边界线不远的砖
+  const [lx0, ly0, lx1, ly1] = defaultParams.skyLine;
+  const ll = Math.hypot(lx1 - lx0, ly1 - ly0);
+  const edge: number[] = [];
+  for (let i = 0; i < layout.count; i++) {
+    const [nx, ny] = planeToNdc(CAM, CANOPY_Y - CAM.height, layout.cell[i * 4], layout.cell[i * 4 + 1]);
+    const d = Math.abs((nx - lx0) * (ly1 - ly0) - (ny - ly0) * (lx1 - lx0)) / ll;
+    if (d < 0.22 && Math.abs(nx) < 1 && Math.abs(ny) < 1) edge.push(i);
+  }
+  let seed = 977;
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const start = new Float32Array(DUST * 2);
+  const seeds = new Float32Array(DUST * 4);
+  for (let i = 0; i < DUST; i++) {
+    const b = edge[Math.floor(rnd() * edge.length)] ?? 0;
+    start[i * 2] = layout.cell[b * 4];
+    start[i * 2 + 1] = layout.cell[b * 4 + 1];
+    for (let k = 0; k < 4; k++) seeds[i * 4 + k] = rnd();
+  }
+  const s = layout.side;
+  const rowH = (s * Math.sqrt(3)) / 2;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute(
+    'position',
+    new THREE.BufferAttribute(new Float32Array([-s / 2, 0, -rowH / 3, s / 2, 0, -rowH / 3, 0, 0, (2 * rowH) / 3]), 3),
+  );
+  geo.setAttribute('aStart', new THREE.InstancedBufferAttribute(start, 2));
+  geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: S.dustVert,
+    fragmentShader: S.dustFrag,
+    uniforms: dustUniforms,
+    side: THREE.DoubleSide,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false, // 微尘在树冠和枝条下方，离镜头最近
+  });
+  dustMesh = new THREE.InstancedMesh(geo, mat, DUST);
+  dustMesh.frustumCulled = false;
+  dustMesh.renderOrder = 20;
+  scene.add(dustMesh);
+}
+
 // ---------- 后期：选择性辉光 ----------
 // 辉光源那一遍把砖和枝条画成纯黑，只有天空（含缝里露出的天空）发光。
 
@@ -259,7 +327,17 @@ const mixPass = new ShaderPass(
   new THREE.ShaderMaterial({
     vertexShader: S.mixVert,
     fragmentShader: S.mixFrag,
-    uniforms: { tDiffuse: { value: null }, tBloom: { value: null }, uStrength: { value: 0 }, uTint: { value: rgb(PALETTE.glowTint) } },
+    uniforms: {
+      ...shared,
+      tDiffuse: { value: null },
+      tBloom: { value: null },
+      uStrength: { value: 0 },
+      uTint: { value: rgb(PALETTE.glowTint) },
+      uTime: { value: 0 },
+      uRays: { value: 0 },
+      uFilm: { value: 0 },
+      uVignette: { value: 0 },
+    },
   }),
   'tDiffuse',
 );
@@ -280,6 +358,12 @@ function setSize(w: number, h: number, pixelRatio: number) {
 function render() {
   brickUniforms.uArch.value = Math.tan(THREE.MathUtils.degToRad(params.archDeg));
   brickUniforms.uChaos.value = params.chaos;
+  const time = params.frozenTime ?? performance.now() / 1000;
+  // 太阳在基准位置附近缓慢漂移（两个不成整数比的周期，约两三分钟一圈）
+  sunNdc.set(
+    sunBase.x + params.sunDrift * Math.sin(time * 0.043),
+    sunBase.y + params.sunDrift * 0.6 * Math.sin(time * 0.029),
+  );
   // 太阳的世界方向：屏幕上太阳位置对应的那条视线
   camera.updateMatrixWorld();
   brickUniforms.uSunDir.value
@@ -287,7 +371,18 @@ function render() {
     .unproject(camera)
     .sub(camera.position)
     .normalize();
-  brickUniforms.uTime.value = params.frozenTime ?? performance.now() / 1000;
+  brickUniforms.uTime.value = time;
+  dustUniforms.uTime.value = time;
+  dustUniforms.uDust.value = params.dust;
+  if (dustMesh) dustMesh.visible = params.dust > 0 && brickUniforms.uDebug.value === 0;
+  const mu = mixPass.uniforms;
+  mu.uTime.value = time;
+  // 调试着色（数像素用）时不加颗粒和暗角
+  const plain = brickUniforms.uDebug.value !== 0;
+  mu.uFilm.value = plain ? 0 : params.film;
+  mu.uVignette.value = plain ? 0 : params.vignette;
+  // 光芒用的是辉光源那一遍的结果，所以跟辉光一起开关：检查几何时两样都关掉
+  mu.uRays.value = params.bloom ? params.rays : 0;
   if (params.bloom) {
     shared.uMask.value = 1;
     bloomComposer.render();
@@ -344,10 +439,10 @@ renderer.setAnimationLoop(() => {
 
 const sunCtl = {
   inside: false,
-  apply() { sunNdc.set(...(sunCtl.inside ? SUN_IN : SUN_OUT)); },
+  apply() { sunBase.set(...(sunCtl.inside ? SUN_IN : SUN_OUT)); },
 };
 
-const gui = new GUI({ title: 'M1' });
+const gui = new GUI({ title: 'M2' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
 gui.add(sunCtl, 'inside').name('太阳在留白里').onChange(sunCtl.apply);
 gui.add(params, 'archDeg', 0, 60, 0.5).name('拱度 α_max (°)').listen();
@@ -356,6 +451,11 @@ gui.add(brickUniforms.uChaosSlope, 'value', 0, 25, 0.5).name('乱度随坡度');
 gui.add(params, 'bloom').name('辉光').listen();
 gui.add(params, 'bloomStrength', 0, 2, 0.01).name('辉光强度');
 gui.add(bloomPass, 'radius', 0, 1.5, 0.01).name('辉光半径');
+gui.add(params, 'rays', 0, 1, 0.01).name('光芒');
+gui.add(params, 'dust', 0, 1, 0.01).name('微尘');
+gui.add(params, 'film', 0, 0.15, 0.005).name('胶片颗粒');
+gui.add(params, 'vignette', 0, 0.5, 0.01).name('暗角');
+gui.add(params, 'sunDrift', 0, 0.1, 0.005).name('太阳漂移');
 gui.add(brickUniforms.uWash, 'value', 0, 1, 0.01).name('晕染（片元占比）');
 gui.add(brickUniforms.uGrain, 'value', 0, 0.3, 0.005).name('纸纹');
 gui.add(brickUniforms.uShade, 'value', 0, 0.4, 0.005).name('上层叶影');
@@ -380,8 +480,8 @@ const SHOT_W = 1600, SHOT_H = 900;
 /** 按给定参数渲染一帧 1600×900，拷到 2D 画布上。 */
 function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0, sun: [number, number] = SUN_OUT) {
   const saved = { ...params };
-  const savedSun = sunNdc.clone();
-  sunNdc.set(...sun);
+  const savedSun = sunBase.clone();
+  sunBase.set(...sun);
   Object.assign(params, { archDeg, chaos, bloom, frozenTime: 0 });
   brickUniforms.uDebug.value = debug;
   setSize(SHOT_W, SHOT_H, 1);
@@ -392,7 +492,7 @@ function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0, 
   const ctx = c.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(renderer.domElement, 0, 0);
   brickUniforms.uDebug.value = 0;
-  sunNdc.copy(savedSun);
+  sunBase.copy(savedSun);
   Object.assign(params, saved);
   fit();
   return { canvas: c, ctx };
@@ -400,7 +500,7 @@ function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0, 
 
 async function save(name: string, canvas: OffscreenCanvas) {
   const blob = await canvas.convertToBlob({ type: 'image/png' });
-  await fetch(`/__shot?name=${encodeURIComponent(name)}`, { method: 'POST', body: blob });
+  await fetch(`/__shot?name=${encodeURIComponent(name.replace(/\.png$/, ''))}`, { method: 'POST', body: blob });
 }
 
 /** 局部放大（最近邻），用来检查纸纹、叶影边缘这类细节。 */
