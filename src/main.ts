@@ -54,17 +54,18 @@ const params = {
   sunDrift: 0.03,
   /** 风的整体缩放（以后是用户的“风”滑杆） */
   wind: 1,
-  /** 波长，以画面在风向上的跨度为 1 */
-  waveLen: 0.75,
-  /** 一道波扫过画面要多久（秒） */
-  waveSweep: 5,
-  /** 枝梢比枝干晚多少（占一个周期的比例） */
-  tipLag: 0.08,
-  /** 最软的砖的最大摆角、明暗波的虚拟倾斜（度） */
-  geoDeg: 32,
-  virtDeg: 12,
-  /** 调试：不要起伏，一直吹 */
-  steady: false,
+  /** 波扫过画面要多久（秒） */
+  waveSweep: 3,
+  /** 枝梢比枝干晚多少（秒） */
+  tipLag: 0.3,
+  /** 摆动频率（Hz）、衰减时间（秒）、起振时间（秒） */
+  swingHz: 0.8,
+  swingDecay: 2.5,
+  swingRise: 0.3,
+  /** 几何增益：最软的砖的最大摆角（度） */
+  geoDeg: 25,
+  /** 明暗增益（0.15 = 15%） */
+  lumGain: 0.15,
   /** 截图时把时间定住，保证每次出图一致 */
   frozenTime: null as number | null,
 };
@@ -158,13 +159,15 @@ const brickUniforms = {
   uBranchCol: { value: rgb(PALETTE.branch) },
   uJitGain: { value: 0.15 },
   uWindDir: { value: new THREE.Vector2(1, 0) },
+  uGustAge: { value: new THREE.Vector2(-1, -1) },
   uWave: { value: new THREE.Vector4() },
-  uWindAmt: { value: 1 },
+  uSwing: { value: new THREE.Vector3() },
   uGeo: { value: 0 },
-  uVirt: { value: 0 },
-  uSteady: { value: 0 },
-  uGustLo: { value: 0.5 },
-  uBendPow: { value: 2 },
+  uSoftMin: { value: 0.3 },
+  uGeoRand: { value: 0.6 },
+  uLum: { value: 0 },
+  uLumRand: { value: 0.6 },
+  uSlide: { value: 0.12 },
   uDirGain: { value: 0.08 },
 };
 
@@ -390,6 +393,14 @@ const WIND = (() => {
 })();
 /** 铺平时风跟着归零 */
 let windFade = 1;
+/** 两阵风各自的开始时刻；null = 空槽 */
+const gustT0: (number | null)[] = [null, null];
+/** 来一阵风。有空槽用空槽，没有就顶掉更早的那一阵。 */
+function blow(t0 = params.frozenTime ?? performance.now() / 1000) {
+  let slot = gustT0.findIndex((x) => x === null);
+  if (slot < 0) slot = gustT0[0]! <= gustT0[1]! ? 0 : 1;
+  gustT0[slot] = t0;
+}
 
 function setSize(w: number, h: number, pixelRatio: number) {
   renderer.setPixelRatio(pixelRatio);
@@ -420,19 +431,18 @@ function render() {
     .sub(camera.position)
     .normalize();
   {
-    const rad = THREE.MathUtils.degToRad;
-    const span = WIND.sMax - WIND.sMin;
+    // 阵风：每帧只把“已经吹了多久”传进去，砖的状态全在着色器里按位置和时间算
+    const life = params.waveSweep + params.tipLag + params.swingDecay * 6;
+    for (let i = 0; i < 2; i++) {
+      const age = gustT0[i] === null ? -1 : time - gustT0[i]!;
+      if (age > life) gustT0[i] = null;
+      brickUniforms.uGustAge.value.setComponent(i, age >= 0 && age <= life ? age : -1);
+    }
     brickUniforms.uWindDir.value.set(WIND.dx, WIND.dz);
-    brickUniforms.uWave.value.set(
-      (2 * Math.PI) / (params.waveLen * span),
-      span / params.waveSweep,
-      WIND.sMin,
-      2 * Math.PI * params.tipLag,
-    );
-    brickUniforms.uWindAmt.value = params.wind * windFade;
-    brickUniforms.uGeo.value = rad(params.geoDeg);
-    brickUniforms.uVirt.value = Math.tan(rad(params.virtDeg));
-    brickUniforms.uSteady.value = params.steady ? 1 : 0;
+    brickUniforms.uWave.value.set(WIND.sMin, params.waveSweep / (WIND.sMax - WIND.sMin), params.tipLag, params.wind * windFade);
+    brickUniforms.uSwing.value.set(params.swingHz, params.swingDecay, params.swingRise);
+    brickUniforms.uGeo.value = THREE.MathUtils.degToRad(params.geoDeg);
+    brickUniforms.uLum.value = params.lumGain;
   }
   brickUniforms.uTime.value = time;
   dustUniforms.uTime.value = time;
@@ -510,15 +520,19 @@ const gui = new GUI({ title: 'M2' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
 {
   const f = gui.addFolder('风');
+  f.add({ go: () => blow() }, 'go').name('来一阵风');
+  f.add(params, 'waveSweep', 1, 6, 0.1).name('波速：扫过画面 (秒)');
+  f.add(params, 'swingHz', 0.3, 2, 0.01).name('摆动频率 (Hz)');
+  f.add(params, 'swingDecay', 0.5, 5, 0.05).name('衰减时间 (秒)');
+  f.add(params, 'geoDeg', 0, 40, 0.5).name('几何增益：软处最大 (°)');
+  f.add(params, 'lumGain', 0, 0.3, 0.005).name('明暗增益');
+  f.add(brickUniforms.uLumRand, 'value', 0, 1, 0.01).name('明暗随机度');
+  f.add(brickUniforms.uSlide, 'value', 0, 0.5, 0.005).name('叶影滑动增益 (米)');
+  f.add(brickUniforms.uSoftMin, 'value', 0, 1, 0.01).name('柔度下限');
+  f.add(brickUniforms.uGeoRand, 'value', 0, 1, 0.01).name('几何随机度');
+  f.add(params, 'tipLag', 0, 1, 0.01).name('枝梢滞后 (秒)');
+  f.add(params, 'swingRise', 0.05, 1, 0.01).name('起振时间 (秒)');
   f.add(params, 'wind', 0, 1.5, 0.01).name('风（整体）');
-  f.add(params, 'steady').name('一直吹（不要起伏）');
-  f.add(params, 'waveLen', 0.3, 1.5, 0.01).name('波长（画面跨度的倍数）');
-  f.add(params, 'waveSweep', 2, 10, 0.1).name('波扫过画面 (秒)');
-  f.add(params, 'tipLag', 0, 0.25, 0.005).name('枝梢滞后（周期的比例）');
-  f.add(params, 'geoDeg', 0, 45, 0.5).name('软处最大摆角 (°)');
-  f.add(brickUniforms.uGustLo, 'value', 0, 1, 0.01).name('小起伏的强度');
-  f.add(brickUniforms.uBendPow, 'value', 1, 4, 0.1).name('摆角曲线（越小动的砖越多）');
-  f.add(params, 'virtDeg', 0, 30, 0.5).name('明暗波幅度 (°)');
 }
 gui.add(sunCtl, 'inside').name('太阳在留白里').onChange(sunCtl.apply);
 gui.add(params, 'archDeg', 0, 60, 0.5).name('拱度 α_max (°)').listen();
@@ -555,14 +569,14 @@ interface ShotStats { p01: number; p50: number; p99: number }
 const SHOT_W = 1600, SHOT_H = 900;
 
 /** 按给定参数渲染一帧 1600×900，拷到 2D 画布上。 */
-/** 截图用的时间（秒）和风的大小。默认无风，保证里程碑截图和几何检查前后可比 */
-const shotCtl = { time: 0, wind: 0 };
+/** 截图用的时间（秒）。阵风的开始时刻是真实时间，所以里程碑截图里默认无风 */
+const shotCtl = { time: 0 };
 
 function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0, sun: [number, number] = SUN_OUT) {
   const saved = { ...params };
   const savedSun = sunBase.clone();
   sunBase.set(...sun);
-  Object.assign(params, { archDeg, chaos, bloom, frozenTime: shotCtl.time, wind: shotCtl.wind, steady: true });
+  Object.assign(params, { archDeg, chaos, bloom, frozenTime: shotCtl.time });
   brickUniforms.uDebug.value = debug;
   setSize(SHOT_W, SHOT_H, 1);
   render();
@@ -692,7 +706,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, brickUniforms, WIND,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gustT0, brickUniforms, WIND,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
