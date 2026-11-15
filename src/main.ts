@@ -163,6 +163,8 @@ const brickUniforms = {
   uGeo: { value: 0 },
   uVirt: { value: 0 },
   uSteady: { value: 0 },
+  uGustLo: { value: 0.5 },
+  uBendPow: { value: 2 },
   uDirGain: { value: 0.08 },
 };
 
@@ -514,6 +516,8 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
   f.add(params, 'waveSweep', 2, 10, 0.1).name('波扫过画面 (秒)');
   f.add(params, 'tipLag', 0, 0.25, 0.005).name('枝梢滞后（周期的比例）');
   f.add(params, 'geoDeg', 0, 45, 0.5).name('软处最大摆角 (°)');
+  f.add(brickUniforms.uGustLo, 'value', 0, 1, 0.01).name('小起伏的强度');
+  f.add(brickUniforms.uBendPow, 'value', 1, 4, 0.1).name('摆角曲线（越小动的砖越多）');
   f.add(params, 'virtDeg', 0, 30, 0.5).name('明暗波幅度 (°)');
 }
 gui.add(sunCtl, 'inside').name('太阳在留白里').onChange(sunCtl.apply);
@@ -688,7 +692,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, brickUniforms, WIND,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, brickUniforms, WIND,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });

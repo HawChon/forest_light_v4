@@ -28,6 +28,8 @@ uniform float uWindAmt;   // 整体缩放（“风”滑杆 × 铺平）
 uniform float uGeo;       // 最软的砖的最大摆角（弧度）
 uniform float uVirt;      // 明暗波：虚拟倾斜的最大正切
 uniform float uSteady;    // 1 = 不要起伏，一直吹（调试用）
+uniform float uGustLo;    // 小起伏的强度（大起伏补到 1）
+uniform float uBendPow;   // 摆角随柔度上升得多陡
 
 float wHash(float n) { return fract(sin(n * 127.1) * 43758.5453); }
 float wNoise(float x) {
@@ -40,7 +42,7 @@ float wNoise(float x) {
 float gustiness(float t) {
   float a = wNoise(t / 5.0);
   float b = wNoise(t / 19.0 + 40.0);
-  return 0.3 * smoothstep(0.35, 0.7, a) + 0.7 * smoothstep(0.55, 0.85, b) * (0.6 + 0.4 * a);
+  return uGustLo * smoothstep(0.3, 0.65, a) + (1.0 - uGustLo) * smoothstep(0.5, 0.8, b) * (0.6 + 0.4 * a);
 }
 
 varying vec4 vBrick;
@@ -59,6 +61,8 @@ void main() {
   float base = 0.2 * smoothstep(0.0, 0.14, uArch);   // 拱度约 8° 起才有完整的底数
   vec2 t = -uArch * aSurf.yz + uChaos * aRand.xy * (base + uChaosSlope * slopeMag);
 
+  vec3 ni0 = normalize(vec3(t.x, 1.0, t.y));   // 没有风时的法向
+
   // ---- 风 ----
   // 相位 = 砖在风向上的位置 − 波速 × 时间 − 枝梢滞后。相邻的砖相位相近，一起动。
   float along = dot(aCell.xy, uWindDir);
@@ -68,11 +72,12 @@ void main() {
   float amp = wave * gust * uWindAmt;
   float soft = aSoft.x;
   // 实际转动乘柔度：硬砖 2° 以内，最软的到 uGeo。每块砖的幅度有两成固定差异，但相位不变
-  float bend = (0.035 * soft + (uGeo - 0.035) * soft * soft * soft) * (1.0 + 0.2 * aJit.x);
+  float bend = (0.035 * soft + (uGeo - 0.035) * pow(soft, uBendPow)) * (1.0 + 0.2 * aJit.x);
   vec2 wG = uWindDir * tan(amp * bend);
   // 明暗波：不乘柔度的虚拟倾斜，只交给明暗和叶影的平移。软处取两者中大的一个，不叠加
   vec2 wV = uWindDir * (amp * uVirt);
-  vec2 tShade = t + (dot(wG, wG) > dot(wV, wV) ? wG : wV);
+  vec2 wS = dot(wG, wG) > dot(wV, wV) ? wG : wV;
+  vec2 tShade = t + wS;
   t += wG;
   t *= min(1.0, 1.73 / max(length(t), 1e-4));   // 总倾角封顶 60°
   vec3 ni = normalize(vec3(t.x, 1.0, t.y));
@@ -106,9 +111,12 @@ void main() {
   // 带方向的明暗：法向往太阳那边倒就亮一点，背过去就暗一点。
   // 倾 8° 时正好是 uDirGain，再大就慢慢封顶在 1.4 倍，不让陡坡上的砖因此一边倒。
   {
-    vec3 ns = normalize(vec3(tShade.x, 1.0, tShade.y));
-    float k = dot(ns.xz, normalize(uSunDir.xz)) / 0.139;   // 0.139 = sin 8°
-    vDirSoft = vec2(uDirGain * 1.4 * k / sqrt(1.0 + k * k), aSoft.x);
+    // 静态的倾斜和风分开算。合在一起的话，本来就朝着或背着太阳的砖已经在封顶段上，
+    // 风再推也几乎不变色，明暗波只在平的地方看得见，连不成一道。
+    vec2 sunH = normalize(uSunDir.xz);
+    float k = dot(ni0.xz, sunH) / 0.139;                    // 0.139 = sin 8°
+    float kw = clamp(dot(wS, sunH) / 0.1405, -2.5, 2.5);    // 0.1405 = tan 8°
+    vDirSoft = vec2(uDirGain * (1.4 * k / sqrt(1.0 + k * k) + kw), aSoft.x);
   }
   vJit = vec3(aJit, aRand.w);                    // 第三个分量：枝条阴影
   // 片元在基准面内的位置（砖未转动时），用来连续采样厚度场
