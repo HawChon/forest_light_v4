@@ -17,7 +17,7 @@ console.log(
 );
 
 {
-  const v = Array.from(layout.soft).filter((_, i) => i % 2 === 0).sort((a, b) => a - b);
+  const v = Array.from(layout.soft).sort((a, b) => a - b);
   const q = (f) => v[Math.floor(f * (v.length - 1))].toFixed(2);
   console.log(`soft  p25 ${q(0.25)}  p50 ${q(0.5)}  p75 ${q(0.75)}  p90 ${q(0.9)}  p97 ${q(0.97)}  max ${q(1)}`);
 }

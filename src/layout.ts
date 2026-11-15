@@ -126,7 +126,7 @@ export interface Layout {
   rand: Float32Array;
   /** 每砖 2 个数：明度抖动、色相抖动，均在 -1..1 */
   jitter: Float32Array;
-  /** 每砖 2 个数：柔度 0..1（离主干和一级枝越远、叶丛越薄，越容易被风吹动）；枝梢程度 0..1（只看离主干和一级枝的距离） */
+  /** 每砖 1 个数：柔度 0..1。离主干和一级枝越远、叶丛越薄，越容易被风吹动 */
   soft: Float32Array;
   branches: Polyline[];
   /** 每根枝条的级别：0 主干，1、2 逐级分叉，3 末梢短枝 */
@@ -683,8 +683,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
         {
           // 主干和一级枝之间只隔一米上下，所以距离这一项 0.7 米就算到头
           const far = clamp01((skeleton(cx, cz).dist - 0.1) / 0.6);
-          const tip = far * far * (3 - 2 * far);
-          soft.push(tip * (0.15 + 0.85 * Math.pow(1 - thick, 1.5)), tip);
+          soft.push(far * far * (3 - 2 * far) * (0.15 + 0.85 * Math.pow(1 - thick, 1.5)));
         }
       }
     }
