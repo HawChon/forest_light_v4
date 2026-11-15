@@ -5,6 +5,7 @@ attribute vec4 aCell;   // x, z, 朝向, 法向微偏移
 attribute vec3 aSurf;   // h, dh/dx, dh/dz
 attribute vec4 aRand;   // 随机倾斜 x, z；厚度；备用
 attribute vec2 aJit;    // 明度抖动、色相抖动
+attribute float aSoft;  // 柔度 0..1
 
 uniform float uArch;    // a = tan(alpha_max)
 uniform float uChaos;   // c_rand
@@ -17,12 +18,15 @@ uniform float uTiltGain, uSunGain, uJitGain;
 
 uniform vec3 uSunDir;     // 指向太阳的世界方向（y > 0）
 uniform float uShadeTilt; // 砖只转动不抬高时，叶影随倾斜向量滑动的系数（米）
+uniform vec2 uWind;       // 加在全体砖上的倾斜向量（这一步只是手动测试用，下一步换成阵风）
+uniform float uDirGain;   // 带方向的明暗：倾 8° 时的幅度
 
 varying vec4 vBrick;
 varying vec3 vJit;
 varying vec2 vPlane;
 varying vec4 vShadeOff;   // 两层叶影各自的整块偏移（每块砖一个值）
 varying vec2 vCenter;     // 砖心的面内坐标
+varying vec2 vDirSoft;    // 带方向的明暗、柔度
 
 void main() {
   vCenter = aCell.xy;
@@ -32,6 +36,7 @@ void main() {
   float slopeMag = uArch * length(aSurf.yz);
   float base = 0.2 * smoothstep(0.0, 0.14, uArch);   // 拱度约 8° 起才有完整的底数
   vec2 t = -uArch * aSurf.yz + uChaos * aRand.xy * (base + uChaosSlope * slopeMag);
+  t += uWind;
   vec3 ni = normalize(vec3(t.x, 1.0, t.y));
 
   // 把 n=(0,1,0) 转到 ni 的旋转（Rodrigues），转轴 n × ni
@@ -60,6 +65,12 @@ void main() {
              + uSunGain * (sun - 0.35)
              + uJitGain * aJit.x;
   vBrick = vec4(thin, rest, lit, sun);
+  // 带方向的明暗：法向往太阳那边倒就亮一点，背过去就暗一点。
+  // 倾 8° 时正好是 uDirGain，再大就慢慢封顶在 1.4 倍，不让陡坡上的砖因此一边倒。
+  {
+    float k = dot(ni.xz, normalize(uSunDir.xz)) / 0.139;   // 0.139 = sin 8°
+    vDirSoft = vec2(uDirGain * 1.4 * k / sqrt(1.0 + k * k), aSoft);
+  }
   vJit = vec3(aJit, aRand.w);                    // 第三个分量：枝条阴影
   // 片元在基准面内的位置（砖未转动时），用来连续采样厚度场
   vPlane = aCell.xy + position.xz * aCell.z * uScale;
@@ -87,6 +98,7 @@ varying vec3 vJit;      // 明度抖动、色相抖动、枝条阴影
 varying vec2 vPlane;
 varying vec4 vShadeOff;
 varying vec2 vCenter;
+varying vec2 vDirSoft;
 uniform float uClump;   // 另一套亮团的强度
 uniform float uSide;    // 砖的边长
 uniform float uShade;   // 上层叶影的明暗幅度
@@ -202,6 +214,7 @@ void main() {
   col *= 1.0 + 0.5 * uJitGain * vJit.x;
   col += vJit.y * vec3(0.018, 0.004, -0.014);    // 色相在黄绿和青绿之间轻微摆动
   col += vBrick.w * vec3(0.030, 0.022, -0.010);  // 朝太阳一侧偏暖
+  col *= 1.0 + vDirSoft.x * vec3(1.1, 1.0, 0.55); // 朝太阳倾：略亮略暖；背过去：略暗略冷
 
   // 纸纹：各向同性的细颗粒（1 像素和 2 像素两层），很淡
   vec2 px = floor(gl_FragCoord.xy);
@@ -209,7 +222,8 @@ void main() {
   col *= 1.0 + uGrain * (g - 0.5);
 
   gl_FragColor = vec4(col * (1.0 - uMask), 1.0);
-  if (uDebug > 1.5) gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+  if (uDebug > 2.5) gl_FragColor = vec4(vec3(vDirSoft.y), 1.0);
+  else if (uDebug > 1.5) gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
   else if (uDebug > 0.5) gl_FragColor = thinAmt > 0.5 ? vec4(1.0, 0.0, 1.0, 1.0) : vec4(0.0, 0.0, 0.0, 1.0);
 }
 `;

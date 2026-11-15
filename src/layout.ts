@@ -126,6 +126,8 @@ export interface Layout {
   rand: Float32Array;
   /** 每砖 2 个数：明度抖动、色相抖动，均在 -1..1 */
   jitter: Float32Array;
+  /** 每砖 1 个数：柔度 0..1。离主干和一级枝越远、叶丛越薄，越容易被风吹动 */
+  soft: Float32Array;
   branches: Polyline[];
   /** 每根枝条的级别：0 主干，1、2 逐级分叉，3 末梢短枝 */
   branchLevels: number[];
@@ -637,6 +639,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
   const surfRaw: number[] = [];
   const randOut: number[] = [];
   const jitter: number[] = [];
+  const soft: number[] = [];
   const maxTilt = Math.tan((params.randTiltDeg * Math.PI) / 180);
   const eps = 0.01;
 
@@ -676,6 +679,12 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
         surfRaw.push(h, gx, gz);
         randOut.push(Math.cos(ang) * mag, Math.sin(ang) * mag, thick, branchShade);
         jitter.push(rLum * 2 - 1, rHue * 2 - 1);
+        // 柔度：两个因素相乘。紧贴粗枝的砖再薄也是硬的；远离粗枝但叶丛厚的只有三成
+        {
+          // 主干和一级枝之间只隔一米上下，所以距离这一项 0.7 米就算到头
+          const far = clamp01((skeleton(cx, cz).dist - 0.1) / 0.6);
+          soft.push(far * far * (3 - 2 * far) * (0.15 + 0.85 * Math.pow(1 - thick, 1.5)));
+        }
       }
     }
   }
@@ -712,6 +721,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     surf,
     rand: new Float32Array(randOut),
     jitter: new Float32Array(jitter),
+    soft: new Float32Array(soft),
     branches,
     branchLevels,
     clusters,

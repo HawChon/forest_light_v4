@@ -15,3 +15,9 @@ console.log(
     `|g|<0.15: ${(s.flat * 100).toFixed(1)}% (目标 65-70)   |g|>0.6: ${(s.steep * 100).toFixed(1)}% (目标 20-30)\n` +
     `gMax ${s.gMax.toFixed(2)}   h ∈ [${s.hMin.toFixed(2)}, ${s.hMax.toFixed(2)}]   scarps ${s.scarps}`,
 );
+
+{
+  const v = Array.from(layout.soft).sort((a, b) => a - b);
+  const q = (f) => v[Math.floor(f * (v.length - 1))].toFixed(2);
+  console.log(`soft  p25 ${q(0.25)}  p50 ${q(0.5)}  p75 ${q(0.75)}  p90 ${q(0.9)}  p97 ${q(0.97)}  max ${q(1)}`);
+}

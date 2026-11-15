@@ -52,6 +52,9 @@ const params = {
   vignette: 0.16,
   /** 太阳缓慢漂移的幅度（NDC） */
   sunDrift: 0.03,
+  /** 测试用：给全体砖加一个统一的倾斜。方向以“朝太阳”为 0°，180° 是背着太阳 */
+  testTiltDeg: 0,
+  testTiltAz: 0,
   /** 截图时把时间定住，保证每次出图一致 */
   frozenTime: null as number | null,
 };
@@ -144,6 +147,8 @@ const brickUniforms = {
   uThickContrast: { value: 0.25 },
   uBranchCol: { value: rgb(PALETTE.branch) },
   uJitGain: { value: 0.15 },
+  uWind: { value: new THREE.Vector2() },
+  uDirGain: { value: 0.08 },
 };
 
 {
@@ -169,6 +174,7 @@ const brickUniforms = {
   geo.setAttribute('aSurf', new THREE.InstancedBufferAttribute(layout.surf, 3));
   geo.setAttribute('aRand', new THREE.InstancedBufferAttribute(layout.rand, 4));
   geo.setAttribute('aJit', new THREE.InstancedBufferAttribute(layout.jitter, 2));
+  geo.setAttribute('aSoft', new THREE.InstancedBufferAttribute(layout.soft, 1));
   const mat = new THREE.ShaderMaterial({
     vertexShader: S.brickVert,
     fragmentShader: S.brickFrag,
@@ -371,6 +377,12 @@ function render() {
     .unproject(camera)
     .sub(camera.position)
     .normalize();
+  {
+    const d = brickUniforms.uSunDir.value;
+    const az = Math.atan2(d.z, d.x) + THREE.MathUtils.degToRad(params.testTiltAz);
+    const m = Math.tan(THREE.MathUtils.degToRad(params.testTiltDeg));
+    brickUniforms.uWind.value.set(Math.cos(az) * m, Math.sin(az) * m);
+  }
   brickUniforms.uTime.value = time;
   dustUniforms.uTime.value = time;
   dustUniforms.uDust.value = params.dust;
@@ -456,6 +468,9 @@ gui.add(params, 'dust', 0, 1, 0.01).name('微尘');
 gui.add(params, 'film', 0, 0.15, 0.005).name('胶片颗粒');
 gui.add(params, 'vignette', 0, 0.5, 0.01).name('暗角');
 gui.add(params, 'sunDrift', 0, 0.1, 0.005).name('太阳漂移');
+gui.add(brickUniforms.uDirGain, 'value', 0, 0.2, 0.005).name('带方向的明暗');
+gui.add(params, 'testTiltDeg', 0, 40, 0.5).name('测试：统一倾斜 (°)');
+gui.add(params, 'testTiltAz', -180, 180, 5).name('测试：倾斜方向 (0=朝太阳)');
 gui.add(brickUniforms.uWash, 'value', 0, 1, 0.01).name('晕染（片元占比）');
 gui.add(brickUniforms.uGrain, 'value', 0, 0.3, 0.005).name('纸纹');
 gui.add(brickUniforms.uShade, 'value', 0, 0.4, 0.005).name('上层叶影');
@@ -599,10 +614,20 @@ async function shot(name: string, archDeg: number, chaos: number, bloom: boolean
   return { p01: q(0.01), p50: q(0.5), p99: q(0.99) };
 }
 
+/** 柔度图：白 = 最软。 */
+async function softShot(name: string) {
+  if (branchMesh) branchMesh.visible = false;
+  const { canvas } = renderFrame(0, 0, false, 3);
+  if (branchMesh) branchMesh.visible = true;
+  const out = new OffscreenCanvas(SHOT_W, SHOT_H);
+  out.getContext('2d')!.drawImage(canvas, 0, 0);
+  await save(name, out);
+}
+
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak,
+      params, layout, shot, crop, thinFraction, render, leak, softShot,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
