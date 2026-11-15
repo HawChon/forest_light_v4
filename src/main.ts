@@ -127,6 +127,7 @@ const brickUniforms = {
   uSunGain: { value: 0.14 },
   uBleed: { value: 0.3 },
   uShadeThin: { value: 1.2 },
+  uClump: { value: 1.0 },
   uThickLo: { value: 0.28 },
   uThickHi: { value: 1.0 },
   uThickContrast: { value: 0.25 },
@@ -362,6 +363,7 @@ gui.add(brickUniforms.uShadeThin, 'value', 0, 4, 0.05).name('叶影：薄处加�
 gui.add(brickUniforms.uShadeTilt, 'value', 0, 1.5, 0.01).name('叶影随倾斜滑动');
 gui.add(brickUniforms.uTiltGain, 'value', 0, 1.5, 0.01).name('倾角提亮');
 gui.add(brickUniforms.uJitGain, 'value', 0, 0.4, 0.01).name('单砖抖动');
+gui.add(brickUniforms.uClump, 'value', 0, 1, 0.01).name('闭合处的亮团');
 gui.add(brickUniforms.uThickLo, 'value', 0, 0.6, 0.01).name('厚处色阶');
 gui.add(brickUniforms.uThickHi, 'value', 0.6, 1.1, 0.01).name('薄处色阶');
 gui.add(brickUniforms.uThickContrast, 'value', 0.05, 0.5, 0.01).name('厚度对比（越小越硬）');

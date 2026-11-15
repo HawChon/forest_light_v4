@@ -58,8 +58,8 @@ export const defaultParams: LayoutParams = {
   side: 0.37 * (2 / 3),
   clusterR: [1.0, 1.8],
   fringeBricks: 6,
-  scarpThin: 0.5,
-  scarpSpacing: 1.1,
+  scarpThin: 0.68,
+  scarpSpacing: 1.3,
   scarpInset: 0.5,
   scarpCore: 0.2,
   scarpLength: 0.45,
@@ -70,7 +70,7 @@ export const defaultParams: LayoutParams = {
   randTiltDeg: 8,
   tipBleed: 0.14,
   gapReach: 0.8,
-  gapThin: 0.12,
+  gapThin: 0,
   mains: [
     [1.25, 1.15, -0.85, 0.62, 0.15],
     [1.3, 0.7, -0.36, -0.3, 0.16],
@@ -130,7 +130,7 @@ export interface Layout {
   /** 每根枝条的级别：0 主干，1、2 逐级分叉，3 末梢短枝 */
   branchLevels: number[];
   clusters: Cluster[];
-  /** 厚度场的贴图（RGBA，0..255：噪声厚度、枝条阴影、枝梢渗染、空），覆盖基准面内 [minX,maxX]×[minZ,maxZ] */
+  /** 厚度场的贴图（RGBA，0..255：噪声厚度、枝条阴影、枝梢渗染、另一套亮团），覆盖基准面内 [minX,maxX]×[minZ,maxZ] */
   thickTex: { data: Uint8Array; size: number; minX: number; minZ: number; maxX: number; maxZ: number };
   stats: LayoutStats;
 }
@@ -534,9 +534,9 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
       for (let x = bx0; x <= bx1; x += step) {
         if (region(x, z) > -params.scarpInset) continue;
         if (!inFrame(x, z, 0)) continue;
-        // 叶丛越薄越容易裂；贴着主干和一级枝的一两块砖不许裂，细枝不算
+        // 裂口的位置只由团块噪声决定：可以紧贴粗枝，也可以开在粗枝背后（被剪影挡住）
         const [tn] = thickAt(x, z);
-        const sc = (1 - tn) * smooth01(0.1, 0.28, skeleton(x, z).dist);
+        const sc = 1 - tn;
         if (sc >= params.scarpThin) cands.push({ x, z, sc });
       }
     }
@@ -577,9 +577,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
     return b * params.bumpAmp;
   };
-  // 贴着骨架的一两块砖压平：乘在同一个 h 上，g 仍然是最终 h 的梯度
-  const hRaw = (x: number, z: number) =>
-    scarpH(x, z) * smooth01(0.05, 0.3, skeleton(x, z).dist) + bumps(x, z);
+  const hRaw = (x: number, z: number) => scarpH(x, z) + bumps(x, z);
 
   // 4. 格子：全局正三角形网格，区域内每格一块砖
   const s = params.side;
@@ -617,6 +615,11 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
     }
     return best;
   };
+  // 第四个通道：和裂口无关的另一套亮团。闭合的地方也有成团的亮砖。
+  const brightAt = (x: number, z: number) => {
+    const f = params.thickFreq * 1.25;
+    return clamp01(0.5 + 0.75 * (nEdge(x * f + 41.3, z * f - 17.9) + 0.25 * nThick2(x * f * 2.1 + 9.1, z * f * 2.1)));
+  };
   const thickData = new Uint8Array(TEX * TEX * 4);
   for (let j = 0; j < TEX; j++) {
     for (let i = 0; i < TEX; i++) {
@@ -626,7 +629,7 @@ export function buildLayout(params: LayoutParams, cam: CameraSpec, canopyDy: num
       thickData[(j * TEX + i) * 4] = Math.round(tn * 255);
       thickData[(j * TEX + i) * 4 + 1] = Math.round(tb * 255);
       thickData[(j * TEX + i) * 4 + 2] = Math.round(stainAt(x, z) * 255);
-      thickData[(j * TEX + i) * 4 + 3] = 255;
+      thickData[(j * TEX + i) * 4 + 3] = Math.round(brightAt(x, z) * 255);
     }
   }
 

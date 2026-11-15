@@ -22,8 +22,10 @@ varying vec4 vBrick;
 varying vec3 vJit;
 varying vec2 vPlane;
 varying vec4 vShadeOff;   // 两层叶影各自的整块偏移（每块砖一个值）
+varying vec2 vCenter;     // 砖心的面内坐标
 
 void main() {
+  vCenter = aCell.xy;
   // 倾斜向量 t = 曲面 + 随机（风在 M2 加在这里）
   // 乱度随坡度变化：平坦处几乎不动（0.2），陡坡上把倾斜方向散开。
   // 那 0.2 的底数随拱度一起归零：哪怕不到 1° 的随机倾斜，斜着看也会露出发丝缝。
@@ -84,6 +86,8 @@ varying vec4 vBrick;    // 单砖的：薄度、其余各项之和、倾角提�
 varying vec3 vJit;      // 明度抖动、色相抖动、枝条阴影
 varying vec2 vPlane;
 varying vec4 vShadeOff;
+varying vec2 vCenter;
+uniform float uClump;   // 另一套亮团的强度
 uniform float uSide;    // 砖的边长
 uniform float uShade;   // 上层叶影的明暗幅度
 uniform float uTime;
@@ -168,6 +172,10 @@ void main() {
   // 厚度场是主导项：对比拉开，厚处落到“主体”偏下，薄处一路到“透亮”
   float tk = smoothstep(0.5 - uThickContrast, 0.5 + uThickContrast, thin);
   float T = max(0.5 + 0.36 * lit, mix(uThickLo, uThickHi, tk) + vBrick.y);
+  // 另一套亮团：按整块砖取值，和裂口的位置无关，把闭合处的均匀中绿打散成“亮”和“透亮”
+  float bright = texture2D(uThick, (vCenter - uThickRect.xy) * uThickRect.zw).a;
+  float bk = smoothstep(0.56, 0.8, bright + 0.5 * uJitGain * vJit.x);
+  T = max(T, mix(T, 0.7 + 0.3 * bk + vBrick.y, uClump * step(0.001, bk)));
   T *= 1.0 - 0.9 * smoothstep(0.02, 0.8, branch) * (1.0 - 0.8 * lit);
 
   vec3 col = ramp(T);
