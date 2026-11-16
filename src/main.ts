@@ -430,15 +430,36 @@ const windRhythm = {
   bigMin: 40, bigMax: 90,        // 大风间隔（秒）
   bigLo: 0.9, bigHi: 1.3,        // 大风强度
   spread: 20,                    // 风向偏离默认方向的最大角度
+  // 大风过后接一两阵余风：整片树冠都还在受风，晃动不是一下子停的
+  after: true,
+  afterDelay: 3.5,               // 第一阵余风在大风开始后多久（秒），再加随机 0～1.5 秒
+  afterGap: 3,                   // 两阵余风之间（秒），再加随机 0～1.5 秒
+  afterLo: 0.25, afterHi: 0.45,  // 余风强度：比微风略大
   nextBreeze: 0,
   nextBig: 0,
+  /** 排好了但还没到点的余风 */
+  pending: [] as { t: number; amp: number; off: number }[],
 };
 const rr = (a: number, b: number) => a + Math.random() * (b - a);
 function breeze(t0?: number) {
   blow(rr(windRhythm.breezeLo, windRhythm.breezeHi), rr(-windRhythm.spread, windRhythm.spread), t0);
 }
-function bigGust(t0?: number) {
-  blow(rr(windRhythm.bigLo, windRhythm.bigHi), rr(-windRhythm.spread, windRhythm.spread), t0);
+function bigGust(t0 = params.frozenTime ?? performance.now() / 1000) {
+  const w = windRhythm;
+  const off = rr(-w.spread, w.spread);
+  blow(rr(w.bigLo, w.bigHi), off, t0);
+  if (!w.after) return;
+  // 余风跟着大风的方向走（只偏一点），一阵或两阵，一阵比一阵小
+  const n = Math.random() < 0.5 ? 1 : 2;
+  let t = t0 + w.afterDelay + rr(0, 1.5);
+  let amp = rr(w.afterLo, w.afterHi);
+  for (let i = 0; i < n; i++) {
+    w.pending.push({ t, amp, off: off + rr(-8, 8) });
+    t += w.afterGap + rr(0, 1.5);
+    amp *= 0.7;
+  }
+  // 余风吹完之前不来普通微风
+  w.nextBreeze = Math.max(w.nextBreeze, t + rr(w.breezeMin, w.breezeMax) * 0.5);
 }
 /** 每帧调一次（只在动画循环里，截图不走这里）。铺平期间不起风。 */
 function stepWind(now: number) {
@@ -448,12 +469,17 @@ function stepWind(now: number) {
     w.nextBreeze = now + rr(2, 4);
     w.nextBig = now + rr(25, 40);
   }
+  // 余风：手动点的大风也会带，所以不受“自动起风”开关管
+  for (let i = w.pending.length - 1; i >= 0; i--) {
+    const p = w.pending[i];
+    if (now < p.t) continue;
+    w.pending.splice(i, 1);
+    if (!flatten.active) blow(p.amp, p.off, p.t);
+  }
   if (!w.auto || flatten.active) return;
   if (now >= w.nextBig) {
     bigGust(now);
     w.nextBig = now + rr(w.bigMin, w.bigMax);
-    // 大风之后别马上又来一阵微风，把它顺延到大风扫过之后
-    w.nextBreeze = Math.max(w.nextBreeze, now + params.waveSweep + rr(w.breezeMin, w.breezeMax) * 0.5);
   } else if (now >= w.nextBreeze) {
     breeze(now);
     w.nextBreeze = now + rr(w.breezeMin, w.breezeMax);
@@ -589,6 +615,10 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
   f.add(windRhythm, 'breezeMax', 1, 30, 0.5).name('微风间隔：最长 (秒)');
   f.add(windRhythm, 'bigMin', 10, 180, 1).name('大风间隔：最短 (秒)');
   f.add(windRhythm, 'bigMax', 10, 180, 1).name('大风间隔：最长 (秒)');
+  f.add(windRhythm, 'after').name('大风后接余风');
+  f.add(windRhythm, 'afterDelay', 0.5, 10, 0.1).name('余风：大风后多久 (秒)');
+  f.add(windRhythm, 'afterGap', 0.5, 10, 0.1).name('余风：两阵间隔 (秒)');
+  f.add(windRhythm, 'afterHi', 0, 1, 0.01).name('余风：最大强度');
   f.add(params, 'waveSweep', 1, 6, 0.1).name('波速：扫过画面 (秒)');
   f.add(params, 'swingHz', 0.3, 2, 0.01).name('摆动频率 (Hz)');
   f.add(params, 'swingDecay', 0.5, 5, 0.05).name('衰减时间 (秒)');
