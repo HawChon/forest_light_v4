@@ -22,9 +22,12 @@ uniform float uDirGain;   // 带方向的明暗：倾 8° 时的幅度
 uniform float uTime;
 
 // ---- 风：一阵风扫过，波到之处每块砖晃几下、慢慢静下来。全部由位置和时间直接算 ----
-uniform vec2 uWindDir;    // 风向（单位向量）
-uniform vec2 uGustAge;    // 两阵风各自已经吹了多久（秒）；负数 = 空槽
-uniform vec4 uWave;       // 画面最上风处在风向上的位置、1/波速、枝梢滞后（秒）、整体缩放（“风”× 铺平）
+// 同时最多四阵。每阵：已经吹了多久（秒，负数 = 空槽）、强度、风向 x、风向 z；
+// 以及这个风向上画面最上风处的位置、1/波速
+uniform vec4 uGust[4];
+uniform vec2 uGustS[4];
+uniform float uTipLag;    // 枝梢滞后（秒）
+uniform float uWindAmt;   // 整体缩放（“风”× 铺平）
 uniform vec3 uSwing;      // 摆动频率（Hz）、衰减时间（秒）、起振时间（秒）
 uniform float uGeo;       // 几何增益：最软的砖的最大摆角（弧度）
 uniform float uSoftMin;   // 柔度下限
@@ -63,21 +66,36 @@ void main() {
 
   // ---- 风 ----
   // 到达时刻 = 在风向上的位置 ÷ 波速 + 枝梢滞后。所有砖同一个频率，只差一成。
-  float arrive = (dot(aCell.xy, uWindDir) - uWave.x) * uWave.y + uWave.z * aSoft.y;
+  // 每阵风各有方向和强度；响应按方向叠成一个向量，明暗用不带方向的和
   float freq = uSwing.x * (1.0 + 0.1 * aJit.y);
-  float resp = (swing(uGustAge.x - arrive, freq) + swing(uGustAge.y - arrive, freq)) * uWave.w;
+  vec2 windVec = vec2(0.0);
+  float resp = 0.0;
+  for (int i = 0; i < 4; i++) {
+    vec4 g = uGust[i];
+    if (g.x < 0.0) continue;
+    float arrive = (dot(aCell.xy, g.zw) - uGustS[i].x) * uGustS[i].y + uTipLag * aSoft.y;
+    float r = swing(g.x - arrive, freq) * g.y;
+    windVec += g.zw * r;
+    resp += r;
+  }
+  windVec *= uWindAmt;
+  resp *= uWindAmt;
   // 这一个响应同时驱动三样东西，各有各的增益。
   // 1) 几何转动 = 响应 × 柔度（有下限）× 几何增益 × 每块砖固定的随机系数（有的开得大，有的几乎不动）
   float h1 = wHash(aCell.xy * 7.13 + 1.7), h2 = wHash(aCell.xy * 3.71 + 9.2);
   float softE = mix(uSoftMin, 1.0, aSoft.x);
   float geoK = mix(1.0, 2.2 * h1 * h1, uGeoRand);
-  t += uWindDir * tan(clamp(resp * softE * geoK * uGeo, -1.2, 1.2));
+  {
+    vec2 w = windVec * (softE * geoK * uGeo);
+    float m = length(w);
+    if (m > 1e-5) t += w / m * tan(min(m, 1.2));
+  }
   t *= min(1.0, 1.73 / max(length(t), 1e-4));   // 总倾角封顶 60°
   // 2) 明暗 = 响应 × 明暗增益 × 每块砖固定的随机系数（大多为正、大小不一，约一成半为负）。不乘柔度
   float lumK = mix(1.0, (h2 - 0.15) * 2.1, uLumRand);
   float windLum = resp * uLum * lumK;
   // 3) 叶影平移 = 响应 × 滑动增益。不乘柔度
-  vec2 windSlide = uWindDir * (resp * uSlide);
+  vec2 windSlide = windVec * uSlide;
 
   vec3 ni = normalize(vec3(t.x, 1.0, t.y));
 
@@ -433,9 +451,9 @@ void main() {
 // 位置完全由时间和种子算出，不存状态。
 export const dustVert = /* glsl */ `
 attribute vec4 aSeed;
-attribute vec3 aStart;    // 脱落处的面内坐标；种类（0 = 平时就有的，1、2 = 第一、二阵风抖下来的）
+attribute vec3 aStart;    // 脱落处的面内坐标；种类（0 = 平时就有的，1～4 = 第几个风槽抖下来的）
 uniform float uTime, uY0, uAspect;
-uniform vec2 uGustAge;    // 两阵风各自已经吹了多久（秒）；负数 = 没有
+uniform vec4 uGust[4];    // 同砖：已经吹了多久（负数 = 空槽）、强度、风向
 uniform float uWindAmt;   // 风的整体大小
 uniform vec2 uSun;
 varying float vAlpha;
@@ -451,9 +469,10 @@ void main() {
   } else {
     // 风抖下来的：起风后 0.3～3.8 秒之间陆续脱落（约 1.5 秒时数量翻倍），每片只活 5～9 秒，
     // 所以风止后三四秒就落完了。风小的时候只抖下来一部分。
-    float age = aStart.z < 1.5 ? uGustAge.x : uGustAge.y;
+    vec4 g = uGust[int(aStart.z + 0.5) - 1];
+    float age = g.x;
     ph = (age - 0.3 - 3.5 * aSeed.y * aSeed.y) / (5.0 + 4.0 * aSeed.x);
-    if (age < 0.0 || aSeed.z > uWindAmt) ph = -1.0;
+    if (age < 0.0 || aSeed.z > g.y * uWindAmt) ph = -1.0;
     cyc = 0.0;
   }
   // 每一轮换一个落点偏移

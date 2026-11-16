@@ -158,9 +158,10 @@ const brickUniforms = {
   uThickContrast: { value: 0.25 },
   uBranchCol: { value: rgb(PALETTE.branch) },
   uJitGain: { value: 0.15 },
-  uWindDir: { value: new THREE.Vector2(1, 0) },
-  uGustAge: { value: new THREE.Vector2(-1, -1) },
-  uWave: { value: new THREE.Vector4() },
+  uGust: { value: [0, 1, 2, 3].map(() => new THREE.Vector4(-1, 0, 1, 0)) },
+  uGustS: { value: [0, 1, 2, 3].map(() => new THREE.Vector2(0, 1)) },
+  uTipLag: { value: 0.5 },
+  uWindAmt: { value: 1 },
   uSwing: { value: new THREE.Vector3() },
   uGeo: { value: 0 },
   uSoftMin: { value: 0.75 },
@@ -290,13 +291,13 @@ const dustUniforms = {
   uDust: { value: 1 },
   uLeaf: { value: rgb(PALETTE.brick[3]) },
   uCore: { value: rgb(PALETTE.sunCore) },
-  uGustAge: brickUniforms.uGustAge,
-  uWindAmt: { value: 0 },
+  uGust: brickUniforms.uGust,
+  uWindAmt: brickUniforms.uWindAmt,
 };
 let dustMesh: THREE.InstancedMesh | null = null;
 {
-  const BASE = 26;        // 平时就有的
-  const DUST = BASE * 3;  // 再给两阵风各留一份：起风后抖下来，数量翻倍
+  const BASE = 52;        // 平时就有的
+  const DUST = BASE * 5;  // 再给四个风槽各留一份：起风后抖下来，数量翻倍
   // 脱落处：屏幕上离留白边界线不远的砖
   const [lx0, ly0, lx1, ly1] = defaultParams.skyLine;
   const ll = Math.hypot(lx1 - lx0, ly1 - ly0);
@@ -397,13 +398,66 @@ const WIND = (() => {
 })();
 /** 铺平时风跟着归零 */
 let windFade = 1;
-/** 两阵风各自的开始时刻；null = 空槽 */
-const gustT0: (number | null)[] = [null, null];
-/** 来一阵风。有空槽用空槽，没有就顶掉更早的那一阵。 */
-function blow(t0 = params.frozenTime ?? performance.now() / 1000) {
-  let slot = gustT0.findIndex((x) => x === null);
-  if (slot < 0) slot = gustT0[0]! <= gustT0[1]! ? 0 : 1;
-  gustT0[slot] = t0;
+/** 一阵风：开始时刻、强度、风向，以及这个风向上画面的范围（算到达时刻用） */
+interface Gust { t0: number; amp: number; dx: number; dz: number; sMin: number; sMax: number }
+/** 四个风槽；null = 空槽 */
+const gusts: (Gust | null)[] = [null, null, null, null];
+/** 一阵风从起到静要多久：扫过画面 + 枝梢滞后 + 起振 + 衰减到 2% 以下 */
+const gustLife = () => params.waveSweep + params.tipLag + params.swingRise + params.swingDecay * 4;
+
+/** 来一阵风。offsetDeg：相对默认风向偏多少度。有空槽用空槽，没有就顶掉最早的那一阵。 */
+function blow(amp = 1, offsetDeg = 0, t0 = params.frozenTime ?? performance.now() / 1000) {
+  const a = Math.atan2(WIND.dz, WIND.dx) + THREE.MathUtils.degToRad(offsetDeg);
+  const dx = Math.cos(a), dz = Math.sin(a);
+  let sMin = Infinity, sMax = -Infinity;
+  for (let i = 0; i < layout.count; i++) {
+    const p = layout.cell[i * 4] * dx + layout.cell[i * 4 + 1] * dz;
+    sMin = Math.min(sMin, p);
+    sMax = Math.max(sMax, p);
+  }
+  let slot = gusts.findIndex((g) => !g);
+  if (slot < 0) slot = gusts.reduce((m, g, i) => (g!.t0 < gusts[m]!.t0 ? i : m), 0);
+  gusts[slot] = { t0, amp, dx, dz, sMin, sMax };
+}
+
+// ---------- 风的节奏 ----------
+// 微风来得频，大风偶尔来；间隔、强度、方向（默认风向 ±20°）都随机。
+
+const windRhythm = {
+  auto: true,
+  breezeMin: 6, breezeMax: 12,   // 微风间隔（秒）
+  breezeLo: 0.1, breezeHi: 0.3,  // 微风强度
+  bigMin: 40, bigMax: 90,        // 大风间隔（秒）
+  bigLo: 0.9, bigHi: 1.3,        // 大风强度
+  spread: 20,                    // 风向偏离默认方向的最大角度
+  nextBreeze: 0,
+  nextBig: 0,
+};
+const rr = (a: number, b: number) => a + Math.random() * (b - a);
+function breeze(t0?: number) {
+  blow(rr(windRhythm.breezeLo, windRhythm.breezeHi), rr(-windRhythm.spread, windRhythm.spread), t0);
+}
+function bigGust(t0?: number) {
+  blow(rr(windRhythm.bigLo, windRhythm.bigHi), rr(-windRhythm.spread, windRhythm.spread), t0);
+}
+/** 每帧调一次（只在动画循环里，截图不走这里）。铺平期间不起风。 */
+function stepWind(now: number) {
+  const w = windRhythm;
+  if (!w.nextBreeze) {
+    // 打开页面后不久先来一阵微风，第一阵大风在半分钟左右
+    w.nextBreeze = now + rr(2, 4);
+    w.nextBig = now + rr(25, 40);
+  }
+  if (!w.auto || flatten.active) return;
+  if (now >= w.nextBig) {
+    bigGust(now);
+    w.nextBig = now + rr(w.bigMin, w.bigMax);
+    // 大风之后别马上又来一阵微风，把它顺延到大风扫过之后
+    w.nextBreeze = Math.max(w.nextBreeze, now + params.waveSweep + rr(w.breezeMin, w.breezeMax) * 0.5);
+  } else if (now >= w.nextBreeze) {
+    breeze(now);
+    w.nextBreeze = now + rr(w.breezeMin, w.breezeMax);
+  }
 }
 
 function setSize(w: number, h: number, pixelRatio: number) {
@@ -436,14 +490,17 @@ function render() {
     .normalize();
   {
     // 阵风：每帧只把“已经吹了多久”传进去，砖的状态全在着色器里按位置和时间算
-    const life = params.waveSweep + params.tipLag + params.swingDecay * 6;
-    for (let i = 0; i < 2; i++) {
-      const age = gustT0[i] === null ? -1 : time - gustT0[i]!;
-      if (age > life) gustT0[i] = null;
-      brickUniforms.uGustAge.value.setComponent(i, age >= 0 && age <= life ? age : -1);
+    const life = gustLife();
+    for (let i = 0; i < 4; i++) {
+      const g = gusts[i];
+      const age = g ? time - g.t0 : -1;
+      if (g && age > life && params.frozenTime === null) gusts[i] = null;
+      const live = g && age >= 0 && age <= life;
+      brickUniforms.uGust.value[i].set(live ? age : -1, g?.amp ?? 0, g?.dx ?? 1, g?.dz ?? 0);
+      if (g) brickUniforms.uGustS.value[i].set(g.sMin, params.waveSweep / (g.sMax - g.sMin));
     }
-    brickUniforms.uWindDir.value.set(WIND.dx, WIND.dz);
-    brickUniforms.uWave.value.set(WIND.sMin, params.waveSweep / (WIND.sMax - WIND.sMin), params.tipLag, params.wind * windFade);
+    brickUniforms.uTipLag.value = params.tipLag;
+    brickUniforms.uWindAmt.value = params.wind * windFade;
     brickUniforms.uSwing.value.set(params.swingHz, params.swingDecay, params.swingRise);
     brickUniforms.uGeo.value = THREE.MathUtils.degToRad(params.geoDeg);
     brickUniforms.uLum.value = params.lumGain;
@@ -451,7 +508,6 @@ function render() {
   brickUniforms.uTime.value = time;
   dustUniforms.uTime.value = time;
   dustUniforms.uDust.value = params.dust;
-  dustUniforms.uWindAmt.value = params.wind * windFade;
   if (dustMesh) dustMesh.visible = params.dust > 0 && brickUniforms.uDebug.value === 0;
   const mu = mixPass.uniforms;
   mu.uTime.value = time;
@@ -513,6 +569,7 @@ function stepFlatten() {
 flatBtn?.addEventListener('click', startFlatten);
 renderer.setAnimationLoop(() => {
   stepFlatten();
+  stepWind(performance.now() / 1000);
   render();
 });
 
@@ -525,7 +582,13 @@ const gui = new GUI({ title: 'M2' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
 {
   const f = gui.addFolder('风');
-  f.add({ go: () => blow() }, 'go').name('来一阵风');
+  f.add(windRhythm, 'auto').name('自动起风');
+  f.add({ go: () => breeze() }, 'go').name('来一阵微风');
+  f.add({ go: () => bigGust() }, 'go').name('来一阵大风');
+  f.add(windRhythm, 'breezeMin', 1, 30, 0.5).name('微风间隔：最短 (秒)');
+  f.add(windRhythm, 'breezeMax', 1, 30, 0.5).name('微风间隔：最长 (秒)');
+  f.add(windRhythm, 'bigMin', 10, 180, 1).name('大风间隔：最短 (秒)');
+  f.add(windRhythm, 'bigMax', 10, 180, 1).name('大风间隔：最长 (秒)');
   f.add(params, 'waveSweep', 1, 6, 0.1).name('波速：扫过画面 (秒)');
   f.add(params, 'swingHz', 0.3, 2, 0.01).name('摆动频率 (Hz)');
   f.add(params, 'swingDecay', 0.5, 5, 0.05).name('衰减时间 (秒)');
@@ -711,7 +774,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gustT0, brickUniforms, WIND,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
