@@ -433,23 +433,35 @@ void main() {
 // 位置完全由时间和种子算出，不存状态。
 export const dustVert = /* glsl */ `
 attribute vec4 aSeed;
-attribute vec2 aStart;    // 脱落处的面内坐标
+attribute vec3 aStart;    // 脱落处的面内坐标；种类（0 = 平时就有的，1、2 = 第一、二阵风抖下来的）
 uniform float uTime, uY0, uAspect;
+uniform vec2 uGustAge;    // 两阵风各自已经吹了多久（秒）；负数 = 没有
+uniform float uWindAmt;   // 风的整体大小
 uniform vec2 uSun;
 varying float vAlpha;
 varying float vGlow;
 ${rayChunk}
 void main() {
-  float period = 15.0 + 16.0 * aSeed.x;
-  float life = uTime / period + aSeed.y;
-  float ph = fract(life);
-  float cyc = floor(life);
+  float ph, cyc;
+  if (aStart.z < 0.5) {
+    float period = 15.0 + 16.0 * aSeed.x;
+    float life = uTime / period + aSeed.y;
+    ph = fract(life);
+    cyc = floor(life);
+  } else {
+    // 风抖下来的：起风后 0.3～3.8 秒之间陆续脱落（约 1.5 秒时数量翻倍），每片只活 5～9 秒，
+    // 所以风止后三四秒就落完了。风小的时候只抖下来一部分。
+    float age = aStart.z < 1.5 ? uGustAge.x : uGustAge.y;
+    ph = (age - 0.3 - 3.5 * aSeed.y * aSeed.y) / (5.0 + 4.0 * aSeed.x);
+    if (age < 0.0 || aSeed.z > uWindAmt) ph = -1.0;
+    cyc = 0.0;
+  }
   // 每一轮换一个落点偏移
   vec2 jit = vec2(rayHash(cyc + aSeed.z * 31.0), rayHash(cyc * 1.7 + aSeed.w * 57.0)) - 0.5;
   float fall = 1.3 + 1.5 * aSeed.z;
   vec2 driftDir = normalize(vec2(-0.8, 0.35) + (aSeed.xy - 0.5));
   vec2 side = vec2(-driftDir.y, driftDir.x);
-  vec2 xz = aStart + 0.7 * jit + driftDir * (0.9 * ph) + side * 0.16 * sin(ph * 9.0 + aSeed.w * 6.28);
+  vec2 xz = aStart.xy + 0.7 * jit + driftDir * (0.9 * ph) + side * 0.16 * sin(ph * 9.0 + aSeed.w * 6.28);
   vec3 center = vec3(xz.x, uY0 - 0.15 - fall * ph * (0.6 + 0.4 * ph), xz.y);
 
   // 绕一根固定的斜轴慢转

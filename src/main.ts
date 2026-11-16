@@ -52,20 +52,20 @@ const params = {
   vignette: 0.16,
   /** 太阳缓慢漂移的幅度（NDC） */
   sunDrift: 0.03,
-  /** 风的整体缩放（以后是用户的“风”滑杆） */
+  /** 风的整体缩放（以后是用户的“风”滑杆）。接节奏时的档位：微风 0.1～0.3，大风 0.9～1.3 */
   wind: 1,
   /** 波扫过画面要多久（秒） */
-  waveSweep: 3,
+  waveSweep: 5.2,
   /** 枝梢比枝干晚多少（秒） */
-  tipLag: 0.3,
+  tipLag: 0.5,
   /** 摆动频率（Hz）、衰减时间（秒）、起振时间（秒） */
-  swingHz: 0.8,
-  swingDecay: 2.5,
-  swingRise: 0.3,
+  swingHz: 1.1,
+  swingDecay: 2.8,
+  swingRise: 0.7,
   /** 几何增益：最软的砖的最大摆角（度） */
   geoDeg: 25,
   /** 明暗增益（0.15 = 15%） */
-  lumGain: 0.15,
+  lumGain: 0.225,
   /** 截图时把时间定住，保证每次出图一致 */
   frozenTime: null as number | null,
 };
@@ -163,11 +163,11 @@ const brickUniforms = {
   uWave: { value: new THREE.Vector4() },
   uSwing: { value: new THREE.Vector3() },
   uGeo: { value: 0 },
-  uSoftMin: { value: 0.3 },
-  uGeoRand: { value: 0.6 },
+  uSoftMin: { value: 0.75 },
+  uGeoRand: { value: 0.82 },
   uLum: { value: 0 },
   uLumRand: { value: 0.6 },
-  uSlide: { value: 0.12 },
+  uSlide: { value: 0.01 },
   uDirGain: { value: 0.08 },
 };
 
@@ -290,10 +290,13 @@ const dustUniforms = {
   uDust: { value: 1 },
   uLeaf: { value: rgb(PALETTE.brick[3]) },
   uCore: { value: rgb(PALETTE.sunCore) },
+  uGustAge: brickUniforms.uGustAge,
+  uWindAmt: { value: 0 },
 };
 let dustMesh: THREE.InstancedMesh | null = null;
 {
-  const DUST = 26;
+  const BASE = 26;        // 平时就有的
+  const DUST = BASE * 3;  // 再给两阵风各留一份：起风后抖下来，数量翻倍
   // 脱落处：屏幕上离留白边界线不远的砖
   const [lx0, ly0, lx1, ly1] = defaultParams.skyLine;
   const ll = Math.hypot(lx1 - lx0, ly1 - ly0);
@@ -305,12 +308,13 @@ let dustMesh: THREE.InstancedMesh | null = null;
   }
   let seed = 977;
   const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
-  const start = new Float32Array(DUST * 2);
+  const start = new Float32Array(DUST * 3);
   const seeds = new Float32Array(DUST * 4);
   for (let i = 0; i < DUST; i++) {
     const b = edge[Math.floor(rnd() * edge.length)] ?? 0;
-    start[i * 2] = layout.cell[b * 4];
-    start[i * 2 + 1] = layout.cell[b * 4 + 1];
+    start[i * 3] = layout.cell[b * 4];
+    start[i * 3 + 1] = layout.cell[b * 4 + 1];
+    start[i * 3 + 2] = Math.floor(i / BASE);
     for (let k = 0; k < 4; k++) seeds[i * 4 + k] = rnd();
   }
   const s = layout.side;
@@ -320,7 +324,7 @@ let dustMesh: THREE.InstancedMesh | null = null;
     'position',
     new THREE.BufferAttribute(new Float32Array([-s / 2, 0, -rowH / 3, s / 2, 0, -rowH / 3, 0, 0, (2 * rowH) / 3]), 3),
   );
-  geo.setAttribute('aStart', new THREE.InstancedBufferAttribute(start, 2));
+  geo.setAttribute('aStart', new THREE.InstancedBufferAttribute(start, 3));
   geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
   const mat = new THREE.ShaderMaterial({
     vertexShader: S.dustVert,
@@ -447,6 +451,7 @@ function render() {
   brickUniforms.uTime.value = time;
   dustUniforms.uTime.value = time;
   dustUniforms.uDust.value = params.dust;
+  dustUniforms.uWindAmt.value = params.wind * windFade;
   if (dustMesh) dustMesh.visible = params.dust > 0 && brickUniforms.uDebug.value === 0;
   const mu = mixPass.uniforms;
   mu.uTime.value = time;
