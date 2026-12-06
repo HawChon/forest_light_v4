@@ -59,19 +59,19 @@ const params = {
   /** 枝梢比枝干晚多少（秒） */
   tipLag: 0.5,
   /** 枝叶一起下坠（整树同步、随离入口距离线性）：大风（强度 1）时最远处沉多少（米）、整体平移占比、比叶子晚（秒）、受风保持（秒） */
-  droopM: 0.45,
+  droopM: 0.65,
   droopRoot: 0,
   /** 支点离主干起点多远（占最远距离）。0.08 ≈ 主干进画面的地方 */
   droopPivot: 0.08,
   droopLag: 0.5,
   droopHold: 2.5,
   /** 快探：时长（秒）、幅度（占总下沉）；之后顿多久（秒） */
-  droopProbeT: 0.25,
-  droopProbe: 0.25,
+  droopProbeT: 0.8,
+  droopProbe: 0.2,
   droopPause: 0.2,
   /** 慢压、抬回的时间常数（秒）；小晃动频率（Hz）和幅度（占下沉量的比例） */
-  droopDown: 0.6,
-  droopUp: 1.2,
+  droopDown: 1.7,
+  droopUp: 1.5,
   droopSwayHz: 0.4,
   droopSway: 0.15,
   /** 摆动频率（Hz）、衰减时间（秒）、起振时间（秒） */
