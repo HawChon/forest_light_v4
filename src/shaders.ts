@@ -15,12 +15,17 @@ uniform vec4 uDroopRoot;  // 主干入口 x、z；1/最远距离；入口处的�
 uniform vec4 uDroopA;     // 下沉幅度（米）、比叶子晚（秒）、受风保持（秒）、支点离入口多远（占最远距离）
 uniform vec4 uDroopB;     // 慢压时间常数、抬回时间常数（秒）、小晃动频率（Hz）、小晃动幅度（占比）
 uniform vec4 uDroopC;     // 快探时长（秒）、快探幅度（占总下沉）、顿的时长（秒）、未用
+uniform vec4 uDroopD;     // 枝梢多弯：最远处多出的比例、弯曲集中程度（指数）、末段持平的起点（1 = 不持平）、未用
+uniform vec4 uDroopE;     // 风止后的余晃：幅度（占最低点）、每轮时长（秒）、衰减时间（秒）、从抬回开始后多久接上（抬回时间常数的倍数）
 
 float droopShape(vec2 p) {
   // 支点放在主干进画面的地方附近：支点以内不动，以外线性增加
   float d = min(length(p - uDroopRoot.xy) * uDroopRoot.z, 1.2);
   d = max(d - uDroopA.w, 0.0) / (1.0 - uDroopA.w);
-  return mix(uDroopRoot.w, 1.0, d);
+  // 线性为主，越往外多弯一点：倍率 1 + k·(d/p)^n，到末段持平的起点 p 为止，之后整段一样高
+  float x = min(d, uDroopD.z);
+  float bend = 1.0 + uDroopD.x * pow(clamp(x / uDroopD.z, 0.0, 1.2), uDroopD.y);
+  return mix(uDroopRoot.w, 1.0, x * bend);
 }
 // 临界阻尼的阶跃响应：平滑到达，不过冲
 float critStep(float s, float tau) {
@@ -37,7 +42,7 @@ float droopPress(float s) {
 }
 // 此刻整棵树压下去多少（按强度加权，未乘形状和幅度）。与位置无关
 float droopAmt() {
-  float sum = 0.0, sway = 0.0;
+  float sum = 0.0, sway = 0.0, after = 0.0;
   float t2 = uDroopC.x + uDroopC.z;
   for (int i = 0; i < 4; i++) {
     vec4 g = uGust[i];
@@ -53,9 +58,12 @@ float droopAmt() {
     // 压在低处时的小晃动：很慢，只跟着慢压那一段出现
     float w = clamp((e - uDroopC.y) / max(1.0 - uDroopC.y, 1e-3), 0.0, 1.0);
     sway += g.y * w * sin(6.2832 * uDroopB.z * max(s - t2, 0.0));
+    // 抬回快到顶时接几轮余晃，逐轮变小；起步方向和抬回一致（往上），所以接得上
+    float xa = s - hold - uDroopE.w * uDroopB.y;
+    if (xa > 0.0) after += g.y * droopPress(hold) * exp(-xa / uDroopE.z) * -sin(6.2832 * xa / uDroopE.y);
   }
   // 几阵叠在一起时不会无限往下沉
-  return (sum / (1.0 + 0.35 * sum) + uDroopB.w * sway) * uWindAmt;
+  return (sum / (1.0 + 0.35 * sum) + uDroopB.w * sway + uDroopE.x * after) * uWindAmt;
 }
 // 这个位置往下沉多少（米，正数 = 往下）
 float droopAt(vec2 p) {

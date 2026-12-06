@@ -74,6 +74,15 @@ const params = {
   droopUp: 1.5,
   droopSwayHz: 0.4,
   droopSway: 0.15,
+  /** 枝梢多弯：最远处比线性多出的比例（0.5 → 根部 1、中部 1.1、边缘 1.5）、指数；末段持平的起点（1 = 不持平，0.83 = 最后六分之一持平） */
+  droopTip: 0.5,
+  droopTipPow: 2.3,
+  droopFlat: 1,
+  /** 风止后的余晃：幅度（占最低点）、每轮（秒）、衰减（秒）、抬回开始后多久接上（抬回时间常数的倍数） */
+  droopAfter: 0.2,
+  droopAfterT: 1.5,
+  droopAfterDecay: 2,
+  droopAfterAt: 4,
   /** 摆动频率（Hz）、衰减时间（秒）、起振时间（秒） */
   swingHz: 1.1,
   swingDecay: 2.8,
@@ -182,6 +191,8 @@ const brickUniforms = {
   uDroopA: { value: new THREE.Vector4() },
   uDroopB: { value: new THREE.Vector4() },
   uDroopC: { value: new THREE.Vector4() },
+  uDroopD: { value: new THREE.Vector4() },
+  uDroopE: { value: new THREE.Vector4() },
   uDroopBricks: { value: 1 },
   uSwing: { value: new THREE.Vector3() },
   uGeo: { value: 0 },
@@ -244,6 +255,8 @@ const branchUniforms = {
   uDroopA: brickUniforms.uDroopA,
   uDroopB: brickUniforms.uDroopB,
   uDroopC: brickUniforms.uDroopC,
+  uDroopD: brickUniforms.uDroopD,
+  uDroopE: brickUniforms.uDroopE,
 };
 
 /**
@@ -446,7 +459,12 @@ interface Gust { t0: number; amp: number; dx: number; dz: number; sMin: number; 
 /** 四个风槽；null = 空槽 */
 const gusts: (Gust | null)[] = [null, null, null, null];
 /** 一阵风从起到静要多久：扫过画面 + 枝梢滞后 + 起振 + 衰减到 2% 以下 */
-const gustLife = () => params.waveSweep + params.tipLag + params.swingRise + params.swingDecay * 4;
+const gustLife = () => Math.max(
+  params.waveSweep + params.tipLag + params.swingRise + params.swingDecay * 4,
+  // 下坠：滞后 + 快探 + 顿 + 最长保持 + 抬回 + 余晃
+  params.droopLag + params.droopProbeT + params.droopPause + params.droopHold * 1.25 +
+    params.droopUp * Math.max(6, params.droopAfterAt) + params.droopAfterDecay * 4,
+);
 
 /** 来一阵风。offsetDeg：相对默认风向偏多少度。有空槽用空槽，没有就顶掉最早的那一阵。 */
 function blow(amp = 1, offsetDeg = 0, t0 = params.frozenTime ?? performance.now() / 1000) {
@@ -572,6 +590,8 @@ function render() {
     brickUniforms.uDroopRoot.value.set(DROOP_ROOT.x, DROOP_ROOT.z, 1 / DROOP_ROOT.far, params.droopRoot);
     brickUniforms.uDroopA.value.set(params.droopM, params.droopLag, params.droopHold, params.droopPivot);
     brickUniforms.uDroopC.value.set(params.droopProbeT, params.droopProbe, params.droopPause, 0);
+    brickUniforms.uDroopD.value.set(params.droopTip, params.droopTipPow, params.droopFlat, 0);
+    brickUniforms.uDroopE.value.set(params.droopAfter, params.droopAfterT, params.droopAfterDecay, params.droopAfterAt);
     brickUniforms.uDroopB.value.set(params.droopDown, params.droopUp, params.droopSwayHz, params.droopSway);
     brickUniforms.uWindAmt.value = params.wind * windFade;
     brickUniforms.uSwing.value.set(params.swingHz, params.swingDecay, params.swingRise);
@@ -691,6 +711,13 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
   d.add(params, 'droopHold', 0, 8, 0.1).name('受风保持 (秒)');
   d.add(params, 'droopSwayHz', 0.1, 1.5, 0.01).name('小晃动频率 (Hz)');
   d.add(params, 'droopSway', 0, 0.5, 0.01).name('小晃动幅度（占比）');
+  d.add(params, 'droopTip', 0, 1.5, 0.01).name('枝梢多弯（边缘多出的比例）');
+  d.add(params, 'droopTipPow', 1, 6, 0.1).name('多弯集中在梢头（指数）');
+  d.add(params, 'droopFlat', 0.5, 1, 0.01).name('末段持平起点（1 = 不持平）');
+  d.add(params, 'droopAfter', 0, 0.6, 0.01).name('风止余晃：幅度');
+  d.add(params, 'droopAfterT', 0.5, 3, 0.05).name('风止余晃：每轮 (秒)');
+  d.add(params, 'droopAfterDecay', 0.3, 6, 0.1).name('风止余晃：衰减 (秒)');
+  d.add(params, 'droopAfterAt', 0, 6, 0.1).name('风止余晃：抬回后多久接（×抬回快慢）');
   d.add(brickUniforms.uDroopBricks, 'value', 0, 1, 1).name('砖也跟着（0 = 只动枝条）');
 }
 gui.add(sunCtl, 'inside').name('太阳在留白里').onChange(sunCtl.apply);
