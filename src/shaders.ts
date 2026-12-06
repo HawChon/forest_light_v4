@@ -9,14 +9,18 @@ uniform vec4 uGust[4];
 uniform vec2 uGustS[4];
 uniform float uWindAmt;   // 整体缩放（“风”× 铺平）
 
-// ---- 下坠：只动竖直方向。离主干入口越远沉得越多（悬臂梁那样），入口附近只微动 ----
+// ---- 下坠：只动竖直方向。整片树冠绕主干入口往下倾一个角度：下沉量随离入口的距离线性增加，
+// 全树同一时刻、同一节奏（不按位置传导），所以枝条读起来是硬的 ----
 uniform vec4 uDroopRoot;  // 主干入口 x、z；1/最远距离；入口处的幅度占比
-uniform vec4 uDroopA;     // 下沉幅度（米）、额外滞后（秒）、根部到枝梢的传导滞后（秒）、受风保持（秒）
-uniform vec4 uDroopB;     // 压下时间常数、抬回时间常数（秒）、小晃动频率（Hz）、小晃动幅度（占比）
+uniform vec4 uDroopA;     // 下沉幅度（米）、比叶子晚（秒）、受风保持（秒）、支点离入口多远（占最远距离）
+uniform vec4 uDroopB;     // 慢压时间常数、抬回时间常数（秒）、小晃动频率（Hz）、小晃动幅度（占比）
+uniform vec4 uDroopC;     // 快探时长（秒）、快探幅度（占总下沉）、顿的时长（秒）、未用
 
 float droopShape(vec2 p) {
+  // 支点放在主干进画面的地方附近：支点以内不动，以外线性增加
   float d = min(length(p - uDroopRoot.xy) * uDroopRoot.z, 1.2);
-  return mix(uDroopRoot.w, 1.0, d * d);
+  d = max(d - uDroopA.w, 0.0) / (1.0 - uDroopA.w);
+  return mix(uDroopRoot.w, 1.0, d);
 }
 // 临界阻尼的阶跃响应：平滑到达，不过冲
 float critStep(float s, float tau) {
@@ -24,28 +28,38 @@ float critStep(float s, float tau) {
   float x = s / tau;
   return 1.0 - (1.0 + x) * exp(-x);
 }
-// 这个位置往下沉多少（米，正数 = 往下）
-float droopAt(vec2 p) {
-  float shape = droopShape(p);
-  float lag = uDroopA.y + uDroopA.z * clamp((shape - uDroopRoot.w) / (1.0 - uDroopRoot.w), 0.0, 1.0);
+// 风到后第 s 秒压下去多少（0..1）：快探 → 顿 → 慢压
+float droopPress(float s) {
+  float P = uDroopC.y, tp = uDroopC.x, t2 = uDroopC.x + uDroopC.z;
+  if (s < tp) return P * smoothstep(0.0, tp, s);
+  if (s < t2) return P;
+  return P + (1.0 - P) * critStep(s - t2, uDroopB.x);
+}
+// 此刻整棵树压下去多少（按强度加权，未乘形状和幅度）。与位置无关
+float droopAmt() {
   float sum = 0.0, sway = 0.0;
+  float t2 = uDroopC.x + uDroopC.z;
   for (int i = 0; i < 4; i++) {
     vec4 g = uGust[i];
     if (g.x < 0.0) continue;
-    float arrive = (dot(p, g.zw) - uGustS[i].x) * uGustS[i].y;
-    float s = g.x - arrive - lag;
+    // 以风到主干入口的时刻为准（入口在画面外上风处时按 0 算）
+    float arrive = max((dot(uDroopRoot.xy, g.zw) - uGustS[i].x) * uGustS[i].y, 0.0);
+    float s = g.x - arrive - uDroopA.y;
     if (s <= 0.0) continue;
-    // 压下 → 受风期间保持 → 风止后抬回，一阵风只下去、起来一次
-    float hold = uDroopA.w * (0.5 + 0.5 * min(g.y, 1.5));
-    float e = critStep(s, uDroopB.x);
-    if (s > hold) e = critStep(hold, uDroopB.x) * (1.0 - critStep(s - hold, uDroopB.y));
+    // 受风期间一直压着，风止后抬回；一阵风只下去、起来一次
+    float hold = t2 + uDroopA.z * (0.5 + 0.5 * min(g.y, 1.5));
+    float e = s > hold ? droopPress(hold) * (1.0 - critStep(s - hold, uDroopB.y)) : droopPress(s);
     sum += g.y * e;
-    // 压在低处时的小晃动：很慢，只在受风期间
-    sway += g.y * e * sin(6.2832 * uDroopB.z * s);
+    // 压在低处时的小晃动：很慢，只跟着慢压那一段出现
+    float w = clamp((e - uDroopC.y) / max(1.0 - uDroopC.y, 1e-3), 0.0, 1.0);
+    sway += g.y * w * sin(6.2832 * uDroopB.z * max(s - t2, 0.0));
   }
   // 几阵叠在一起时不会无限往下沉
-  float amt = sum / (1.0 + 0.35 * sum) + uDroopB.w * sway;
-  return uDroopA.x * shape * amt * uWindAmt;
+  return (sum / (1.0 + 0.35 * sum) + uDroopB.w * sway) * uWindAmt;
+}
+// 这个位置往下沉多少（米，正数 = 往下）
+float droopAt(vec2 p) {
+  return uDroopA.x * droopShape(p) * droopAmt();
 }
 `;
 
@@ -140,9 +154,10 @@ void main() {
   float droop = 0.0;
   if (uDroopBricks > 0.5) {
     const float E = 0.08;
-    droop = droopAt(aCell.xy);
-    vec2 gd = vec2(droopAt(aCell.xy + vec2(E, 0.0)) - droopAt(aCell.xy - vec2(E, 0.0)),
-                   droopAt(aCell.xy + vec2(0.0, E)) - droopAt(aCell.xy - vec2(0.0, E))) / (2.0 * E);
+    float k = uDroopA.x * droopAmt();
+    droop = k * droopShape(aCell.xy);
+    vec2 gd = k * vec2(droopShape(aCell.xy + vec2(E, 0.0)) - droopShape(aCell.xy - vec2(E, 0.0)),
+                       droopShape(aCell.xy + vec2(0.0, E)) - droopShape(aCell.xy - vec2(0.0, E))) / (2.0 * E);
     t += gd;   // 高度 = −droop，倾斜 = −∇高度 = ∇droop
   }
   t *= min(1.0, 1.73 / max(length(t), 1e-4));   // 总倾角封顶 60°

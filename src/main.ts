@@ -58,13 +58,18 @@ const params = {
   waveSweep: 5.2,
   /** 枝梢比枝干晚多少（秒） */
   tipLag: 0.5,
-  /** 枝叶一起下坠：大风（强度 1）时枝梢沉多少（米）、入口处占比、额外滞后、根部到枝梢的传导滞后、受风保持（秒） */
-  droopM: 0.7,
-  droopRoot: 0.04,
+  /** 枝叶一起下坠（整树同步、随离入口距离线性）：大风（强度 1）时最远处沉多少（米）、整体平移占比、比叶子晚（秒）、受风保持（秒） */
+  droopM: 0.45,
+  droopRoot: 0,
+  /** 支点离主干起点多远（占最远距离）。0.08 ≈ 主干进画面的地方 */
+  droopPivot: 0.08,
   droopLag: 0.5,
-  droopProp: 0.4,
   droopHold: 2.5,
-  /** 压下、抬回的时间常数（秒）；小晃动频率（Hz）和幅度（占下沉量的比例） */
+  /** 快探：时长（秒）、幅度（占总下沉）；之后顿多久（秒） */
+  droopProbeT: 0.25,
+  droopProbe: 0.25,
+  droopPause: 0.2,
+  /** 慢压、抬回的时间常数（秒）；小晃动频率（Hz）和幅度（占下沉量的比例） */
   droopDown: 0.6,
   droopUp: 1.2,
   droopSwayHz: 0.4,
@@ -176,6 +181,7 @@ const brickUniforms = {
   uDroopRoot: { value: new THREE.Vector4() },
   uDroopA: { value: new THREE.Vector4() },
   uDroopB: { value: new THREE.Vector4() },
+  uDroopC: { value: new THREE.Vector4() },
   uDroopBricks: { value: 1 },
   uSwing: { value: new THREE.Vector3() },
   uGeo: { value: 0 },
@@ -237,6 +243,7 @@ const branchUniforms = {
   uDroopRoot: brickUniforms.uDroopRoot,
   uDroopA: brickUniforms.uDroopA,
   uDroopB: brickUniforms.uDroopB,
+  uDroopC: brickUniforms.uDroopC,
 };
 
 /**
@@ -563,7 +570,8 @@ function render() {
     }
     brickUniforms.uTipLag.value = params.tipLag;
     brickUniforms.uDroopRoot.value.set(DROOP_ROOT.x, DROOP_ROOT.z, 1 / DROOP_ROOT.far, params.droopRoot);
-    brickUniforms.uDroopA.value.set(params.droopM, params.droopLag, params.droopProp, params.droopHold);
+    brickUniforms.uDroopA.value.set(params.droopM, params.droopLag, params.droopHold, params.droopPivot);
+    brickUniforms.uDroopC.value.set(params.droopProbeT, params.droopProbe, params.droopPause, 0);
     brickUniforms.uDroopB.value.set(params.droopDown, params.droopUp, params.droopSwayHz, params.droopSway);
     brickUniforms.uWindAmt.value = params.wind * windFade;
     brickUniforms.uSwing.value.set(params.swingHz, params.swingDecay, params.swingRise);
@@ -671,11 +679,14 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
   f.add(params, 'swingRise', 0.05, 1, 0.01).name('起振时间 (秒)');
   f.add(params, 'wind', 0, 1.5, 0.01).name('风（整体）');
   const d = f.addFolder('枝叶下坠');
-  d.add(params, 'droopM', 0, 1, 0.01).name('下沉幅度：枝梢 (米)');
-  d.add(params, 'droopRoot', 0, 0.5, 0.01).name('入口处幅度（占比）');
+  d.add(params, 'droopM', 0, 1, 0.01).name('下沉幅度：最远处 (米)');
+  d.add(params, 'droopPivot', 0, 0.4, 0.01).name('支点位置（0 = 主干起点）');
+  d.add(params, 'droopRoot', 0, 0.5, 0.01).name('整体平移（占比）');
   d.add(params, 'droopLag', 0, 2, 0.05).name('比叶子晚 (秒)');
-  d.add(params, 'droopProp', 0, 2, 0.05).name('根部到枝梢再晚 (秒)');
-  d.add(params, 'droopDown', 0.1, 3, 0.05).name('压下快慢 (秒)');
+  d.add(params, 'droopProbeT', 0.05, 1, 0.01).name('快探时长 (秒)');
+  d.add(params, 'droopProbe', 0, 1, 0.01).name('快探幅度（占总下沉）');
+  d.add(params, 'droopPause', 0, 1, 0.01).name('顿 (秒)');
+  d.add(params, 'droopDown', 0.1, 3, 0.05).name('慢压快慢 (秒)');
   d.add(params, 'droopUp', 0.1, 4, 0.05).name('抬回快慢 (秒)');
   d.add(params, 'droopHold', 0, 8, 0.1).name('受风保持 (秒)');
   d.add(params, 'droopSwayHz', 0.1, 1.5, 0.01).name('小晃动频率 (Hz)');
@@ -854,7 +865,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
