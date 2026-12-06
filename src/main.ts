@@ -58,6 +58,17 @@ const params = {
   waveSweep: 5.2,
   /** 枝梢比枝干晚多少（秒） */
   tipLag: 0.5,
+  /** 枝叶一起下坠：大风（强度 1）时枝梢沉多少（米）、入口处占比、额外滞后、根部到枝梢的传导滞后、受风保持（秒） */
+  droopM: 0.7,
+  droopRoot: 0.04,
+  droopLag: 0.5,
+  droopProp: 0.4,
+  droopHold: 2.5,
+  /** 压下、抬回的时间常数（秒）；小晃动频率（Hz）和幅度（占下沉量的比例） */
+  droopDown: 0.6,
+  droopUp: 1.2,
+  droopSwayHz: 0.4,
+  droopSway: 0.15,
   /** 摆动频率（Hz）、衰减时间（秒）、起振时间（秒） */
   swingHz: 1.1,
   swingDecay: 2.8,
@@ -162,6 +173,10 @@ const brickUniforms = {
   uGustS: { value: [0, 1, 2, 3].map(() => new THREE.Vector2(0, 1)) },
   uTipLag: { value: 0.5 },
   uWindAmt: { value: 1 },
+  uDroopRoot: { value: new THREE.Vector4() },
+  uDroopA: { value: new THREE.Vector4() },
+  uDroopB: { value: new THREE.Vector4() },
+  uDroopBricks: { value: 1 },
   uSwing: { value: new THREE.Vector3() },
   uGeo: { value: 0 },
   uSoftMin: { value: 0.75 },
@@ -215,6 +230,13 @@ const branchUniforms = {
   uColor: { value: rgb(PALETTE.branch) },
   uSide: { value: SIDE },
   uTipFade: { value: 1 },
+  // 下坠和砖共用同一组 uniform 对象
+  uGust: brickUniforms.uGust,
+  uGustS: brickUniforms.uGustS,
+  uWindAmt: brickUniforms.uWindAmt,
+  uDroopRoot: brickUniforms.uDroopRoot,
+  uDroopA: brickUniforms.uDroopA,
+  uDroopB: brickUniforms.uDroopB,
 };
 
 /**
@@ -396,6 +418,20 @@ const WIND = (() => {
   }
   return { dx, dz, sMin, sMax };
 })();
+/** 下坠的支点：各主干入口的平均位置；最远距离按画面里的砖算 */
+const DROOP_ROOT = (() => {
+  let x = 0, z = 0, n = 0;
+  layout.branches.forEach((b, i) => {
+    if (layout.branchLevels[i] !== 0) return;
+    x += b[0].x; z += b[0].z; n++;
+  });
+  x /= n || 1; z /= n || 1;
+  let far = 0;
+  for (let i = 0; i < layout.count; i++) {
+    far = Math.max(far, Math.hypot(layout.cell[i * 4] - x, layout.cell[i * 4 + 1] - z));
+  }
+  return { x, z, far };
+})();
 /** 铺平时风跟着归零 */
 let windFade = 1;
 /** 一阵风：开始时刻、强度、风向，以及这个风向上画面的范围（算到达时刻用） */
@@ -526,6 +562,9 @@ function render() {
       if (g) brickUniforms.uGustS.value[i].set(g.sMin, params.waveSweep / (g.sMax - g.sMin));
     }
     brickUniforms.uTipLag.value = params.tipLag;
+    brickUniforms.uDroopRoot.value.set(DROOP_ROOT.x, DROOP_ROOT.z, 1 / DROOP_ROOT.far, params.droopRoot);
+    brickUniforms.uDroopA.value.set(params.droopM, params.droopLag, params.droopProp, params.droopHold);
+    brickUniforms.uDroopB.value.set(params.droopDown, params.droopUp, params.droopSwayHz, params.droopSway);
     brickUniforms.uWindAmt.value = params.wind * windFade;
     brickUniforms.uSwing.value.set(params.swingHz, params.swingDecay, params.swingRise);
     brickUniforms.uGeo.value = THREE.MathUtils.degToRad(params.geoDeg);
@@ -631,6 +670,17 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
   f.add(params, 'tipLag', 0, 1, 0.01).name('枝梢滞后 (秒)');
   f.add(params, 'swingRise', 0.05, 1, 0.01).name('起振时间 (秒)');
   f.add(params, 'wind', 0, 1.5, 0.01).name('风（整体）');
+  const d = f.addFolder('枝叶下坠');
+  d.add(params, 'droopM', 0, 1, 0.01).name('下沉幅度：枝梢 (米)');
+  d.add(params, 'droopRoot', 0, 0.5, 0.01).name('入口处幅度（占比）');
+  d.add(params, 'droopLag', 0, 2, 0.05).name('比叶子晚 (秒)');
+  d.add(params, 'droopProp', 0, 2, 0.05).name('根部到枝梢再晚 (秒)');
+  d.add(params, 'droopDown', 0.1, 3, 0.05).name('压下快慢 (秒)');
+  d.add(params, 'droopUp', 0.1, 4, 0.05).name('抬回快慢 (秒)');
+  d.add(params, 'droopHold', 0, 8, 0.1).name('受风保持 (秒)');
+  d.add(params, 'droopSwayHz', 0.1, 1.5, 0.01).name('小晃动频率 (Hz)');
+  d.add(params, 'droopSway', 0, 0.5, 0.01).name('小晃动幅度（占比）');
+  d.add(brickUniforms.uDroopBricks, 'value', 0, 1, 1).name('砖也跟着（0 = 只动枝条）');
 }
 gui.add(sunCtl, 'inside').name('太阳在留白里').onChange(sunCtl.apply);
 gui.add(params, 'archDeg', 0, 60, 0.5).name('拱度 α_max (°)').listen();

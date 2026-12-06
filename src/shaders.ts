@@ -1,5 +1,54 @@
 // 全部着色器。颜色一律按显示用的 sRGB 数值直接写，不做线性空间转换和色调映射。
 
+// 风的共用部分：阵风槽位，以及枝叶一起下坠的高度场。砖和枝条两个着色器都包含这一段，
+// 所以同一个位置、同一时刻，枝条和砖下沉得一样多，读起来是一体的。
+export const windChunk = /* glsl */ `
+// 同时最多四阵。每阵：已经吹了多久（秒，负数 = 空槽）、强度、风向 x、风向 z；
+// 以及这个风向上画面最上风处的位置、1/波速
+uniform vec4 uGust[4];
+uniform vec2 uGustS[4];
+uniform float uWindAmt;   // 整体缩放（“风”× 铺平）
+
+// ---- 下坠：只动竖直方向。离主干入口越远沉得越多（悬臂梁那样），入口附近只微动 ----
+uniform vec4 uDroopRoot;  // 主干入口 x、z；1/最远距离；入口处的幅度占比
+uniform vec4 uDroopA;     // 下沉幅度（米）、额外滞后（秒）、根部到枝梢的传导滞后（秒）、受风保持（秒）
+uniform vec4 uDroopB;     // 压下时间常数、抬回时间常数（秒）、小晃动频率（Hz）、小晃动幅度（占比）
+
+float droopShape(vec2 p) {
+  float d = min(length(p - uDroopRoot.xy) * uDroopRoot.z, 1.2);
+  return mix(uDroopRoot.w, 1.0, d * d);
+}
+// 临界阻尼的阶跃响应：平滑到达，不过冲
+float critStep(float s, float tau) {
+  if (s <= 0.0) return 0.0;
+  float x = s / tau;
+  return 1.0 - (1.0 + x) * exp(-x);
+}
+// 这个位置往下沉多少（米，正数 = 往下）
+float droopAt(vec2 p) {
+  float shape = droopShape(p);
+  float lag = uDroopA.y + uDroopA.z * clamp((shape - uDroopRoot.w) / (1.0 - uDroopRoot.w), 0.0, 1.0);
+  float sum = 0.0, sway = 0.0;
+  for (int i = 0; i < 4; i++) {
+    vec4 g = uGust[i];
+    if (g.x < 0.0) continue;
+    float arrive = (dot(p, g.zw) - uGustS[i].x) * uGustS[i].y;
+    float s = g.x - arrive - lag;
+    if (s <= 0.0) continue;
+    // 压下 → 受风期间保持 → 风止后抬回，一阵风只下去、起来一次
+    float hold = uDroopA.w * (0.5 + 0.5 * min(g.y, 1.5));
+    float e = critStep(s, uDroopB.x);
+    if (s > hold) e = critStep(hold, uDroopB.x) * (1.0 - critStep(s - hold, uDroopB.y));
+    sum += g.y * e;
+    // 压在低处时的小晃动：很慢，只在受风期间
+    sway += g.y * e * sin(6.2832 * uDroopB.z * s);
+  }
+  // 几阵叠在一起时不会无限往下沉
+  float amt = sum / (1.0 + 0.35 * sum) + uDroopB.w * sway;
+  return uDroopA.x * shape * amt * uWindAmt;
+}
+`;
+
 export const brickVert = /* glsl */ `
 attribute vec4 aCell;   // x, z, 朝向, 法向微偏移
 attribute vec3 aSurf;   // h, dh/dx, dh/dz
@@ -22,12 +71,9 @@ uniform float uDirGain;   // 带方向的明暗：倾 8° 时的幅度
 uniform float uTime;
 
 // ---- 风：一阵风扫过，波到之处每块砖晃几下、慢慢静下来。全部由位置和时间直接算 ----
-// 同时最多四阵。每阵：已经吹了多久（秒，负数 = 空槽）、强度、风向 x、风向 z；
-// 以及这个风向上画面最上风处的位置、1/波速
-uniform vec4 uGust[4];
-uniform vec2 uGustS[4];
+${windChunk}
 uniform float uTipLag;    // 枝梢滞后（秒）
-uniform float uWindAmt;   // 整体缩放（“风”× 铺平）
+uniform float uDroopBricks; // 1 = 砖跟着下坠；0 = 只动枝条（对照用）
 uniform vec3 uSwing;      // 摆动频率（Hz）、衰减时间（秒）、起振时间（秒）
 uniform float uGeo;       // 几何增益：最软的砖的最大摆角（弧度）
 uniform float uSoftMin;   // 柔度下限
@@ -90,6 +136,15 @@ void main() {
     float m = length(w);
     if (m > 1e-5) t += w / m * tan(min(m, 1.2));
   }
+  // 下坠：和拱度同一个规则，下沉量加到抬高上，它的坡度加到倾斜上，所以不会因此出缝
+  float droop = 0.0;
+  if (uDroopBricks > 0.5) {
+    const float E = 0.08;
+    droop = droopAt(aCell.xy);
+    vec2 gd = vec2(droopAt(aCell.xy + vec2(E, 0.0)) - droopAt(aCell.xy - vec2(E, 0.0)),
+                   droopAt(aCell.xy + vec2(0.0, E)) - droopAt(aCell.xy - vec2(0.0, E))) / (2.0 * E);
+    t += gd;   // 高度 = −droop，倾斜 = −∇高度 = ∇droop
+  }
   t *= min(1.0, 1.73 / max(length(t), 1e-4));   // 总倾角封顶 60°
   // 2) 明暗 = 响应 × 明暗增益 × 每块砖固定的随机系数（大多为正、大小不一，约一成半为负）。不乘柔度
   float lumK = mix(1.0, (h2 - 0.15) * 2.1, uLumRand);
@@ -109,7 +164,7 @@ void main() {
   }
 
   // 重心的面内坐标不变，只沿法向抬高到曲面上
-  vec3 center = vec3(aCell.x, uY0 + uArch * aSurf.x, aCell.y);
+  vec3 center = vec3(aCell.x, uY0 + uArch * aSurf.x - droop, aCell.y);
   vec3 world = center + v + vec3(0.0, aCell.w, 0.0);
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 
@@ -296,10 +351,13 @@ export const flatVert = /* glsl */ `
 attribute float aFade;
 varying float vFade;
 varying vec2 vPos;
+${windChunk}
 void main() {
   vFade = aFade;
-  vPos = position.xz;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vPos = position.xz;   // 渐隐的噪声按原坐标取，跟着枝条走
+  // 和砖吃同一个下坠量
+  vec3 p = position - vec3(0.0, droopAt(position.xz), 0.0);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
 }
 `;
 
