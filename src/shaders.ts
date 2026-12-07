@@ -2,6 +2,8 @@
 
 /** 同时最多几阵风。下坠和风止后的晃动拖得长，四个槽在自动起风时经常被挤满 */
 export const GUST_SLOTS = 6;
+/** 鼠标划过时最多记住几个采样点 */
+export const STIR_SLOTS = 16;
 
 // 风的共用部分：阵风槽位，以及枝叶一起下坠的高度场。砖和枝条两个着色器都包含这一段，
 // 所以同一个位置、同一时刻，枝条和砖下沉得一样多，读起来是一体的。
@@ -101,6 +103,10 @@ ${windChunk}
 uniform float uTipLag;    // 枝梢滞后（秒）
 uniform float uDroopBricks; // 1 = 砖跟着下坠；0 = 只动枝条（对照用）
 uniform vec3 uSwing;      // 摆动频率（Hz）、衰减时间（秒）、起振时间（秒）
+// 鼠标划过起风：每个采样点 = 树冠面上的 x、z、已经过了多久（负数 = 空）、强度；以及划过的方向
+uniform vec4 uStir[${STIR_SLOTS}];
+uniform vec2 uStirDir[${STIR_SLOTS}];
+uniform vec2 uStirShape;  // 1/半径²、离采样点每米晚多少秒起振
 uniform float uGeo;       // 几何增益：最软的砖的最大摆角（弧度）
 uniform float uSoftMin;   // 柔度下限
 uniform float uGeoRand;   // 几何随机度
@@ -148,6 +154,18 @@ void main() {
     float arrive = (dot(aCell.xy, g.zw) - uGustS[i].x) * uGustS[i].y + uTipLag * aSoft.y;
     float r = swing(g.x - arrive, freq) * g.y;
     windVec += g.zw * r;
+    resp += r;
+  }
+  // 鼠标划过：采样点附近的砖顺着划过的方向被拨一下，同样晃几下再静下来
+  for (int i = 0; i < ${STIR_SLOTS}; i++) {
+    vec4 st = uStir[i];
+    if (st.z < 0.0) continue;
+    vec2 dp = aCell.xy - st.xy;
+    float d2 = dot(dp, dp);
+    float fall = exp(-d2 * uStirShape.x);
+    if (fall < 0.01) continue;
+    float r = swing(st.z - sqrt(d2) * uStirShape.y - 0.5 * uTipLag * aSoft.y, freq) * st.w * fall;
+    windVec += uStirDir[i] * r;
     resp += r;
   }
   windVec *= uWindAmt;

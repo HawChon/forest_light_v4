@@ -105,49 +105,6 @@ camera.position.set(0, CAM.height, 0);
   const p = THREE.MathUtils.degToRad(CAM.pitchDeg);
   camera.lookAt(0, CAM.height + Math.sin(p), -Math.cos(p));
 }
-// 默认姿态。鼠标视差是绕“视线中心落在树冠面上的那一点”转几度，转完再算回这里
-const CAM_POS0 = camera.position.clone();
-const CAM_Q0 = camera.quaternion.clone();
-const CAM_PIVOT = (() => {
-  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(CAM_Q0);
-  return CAM_POS0.clone().addScaledVector(fwd, (CANOPY_Y - CAM_POS0.y) / fwd.y);
-})();
-const _pq = new THREE.Quaternion(), _pe = new THREE.Euler(0, 0, 0, 'YXZ');
-/** 把镜头放到视差 (x, y) 处，x、y 是 −1..1，乘上最大角度。0, 0 = 默认位置 */
-function poseCamera(x: number, y: number) {
-  const max = THREE.MathUtils.degToRad(PARALLAX.maxDeg);
-  // 在镜头自己的坐标里转：左右绕镜头的上方向，上下绕镜头的右方向
-  _pe.set(y * max, -x * max, 0);
-  _pq.setFromEuler(_pe);
-  const q = CAM_Q0.clone().multiply(_pq).multiply(CAM_Q0.clone().invert()); // 换到世界坐标
-  camera.position.copy(CAM_POS0).sub(CAM_PIVOT).applyQuaternion(q).add(CAM_PIVOT);
-  camera.quaternion.copy(q).multiply(CAM_Q0);
-  camera.updateMatrixWorld();
-}
-/** 鼠标视差：跟着指针慢慢转过去；指针离开窗口或停住一会儿后，慢慢回到默认位置 */
-const PARALLAX = {
-  maxDeg: 2,     // 最多转几度
-  follow: 0.9,   // 跟随的时间常数（秒）
-  back: 1.8,     // 回位的时间常数（秒）
-  idle: 4,       // 指针停住多久后回位（秒）
-  cur: new THREE.Vector2(), target: new THREE.Vector2(), lastMove: -1e9, lastT: 0,
-};
-window.addEventListener('pointermove', (e) => {
-  PARALLAX.target.set((e.clientX / window.innerWidth) * 2 - 1, 1 - (e.clientY / window.innerHeight) * 2);
-  PARALLAX.lastMove = performance.now() / 1000;
-});
-document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) PARALLAX.lastMove = -1e9; }); // 指针离开窗口
-window.addEventListener('blur', () => { PARALLAX.lastMove = -1e9; });
-function stepParallax(now: number) {
-  const P = PARALLAX;
-  const dt = Math.min(0.1, Math.max(0, now - P.lastT));
-  P.lastT = now;
-  const back = now - P.lastMove > P.idle;
-  const goal = back ? new THREE.Vector2() : P.target;
-  P.cur.lerp(goal, 1 - Math.exp(-dt / (back ? P.back : P.follow)));
-  poseCamera(P.cur.x, P.cur.y);
-}
-
 const scene = new THREE.Scene();
 // 太阳的两个候选位置：画面外一点（默认）、留白里面
 const SUN_OUT: [number, number] = [-0.92, -1.08];
@@ -226,6 +183,9 @@ const brickUniforms = {
   uGust: { value: Array.from({ length: GUST_SLOTS }, () => new THREE.Vector4(-1, 0, 1, 0)) },
   uGustS: { value: Array.from({ length: GUST_SLOTS }, () => new THREE.Vector2(0, 1)) },
   uTipLag: { value: 0.5 },
+  uStir: { value: Array.from({ length: S.STIR_SLOTS }, () => new THREE.Vector4(0, 0, -1, 0)) },
+  uStirDir: { value: Array.from({ length: S.STIR_SLOTS }, () => new THREE.Vector2(1, 0)) },
+  uStirShape: { value: new THREE.Vector2(1, 0.25) },
   uWindAmt: { value: 1 },
   uDroopRoot: { value: new THREE.Vector4() },
   uDroopA: { value: new THREE.Vector4() },
@@ -492,6 +452,39 @@ const DROOP_ROOT = (() => {
   }
   return { x, z, far };
 })();
+// ---------- 鼠标划过起风 ----------
+// 指针在画面上划过时，沿途留下一串采样点（树冠面上的位置、方向、强度）。每块砖按离采样点的远近，
+// 用和阵风同一个摆动响应晃几下。全部在着色器里按位置和时间算，这里只记采样点
+const STIR = {
+  gain: 0.5,      // 强度（相当于一阵多大的风；几个采样点会叠在一起）
+  radius: 0.55,   // 影响范围（米，高斯半径）
+  speedRef: 2.5,  // 在树冠面上划多快算满强度（米/秒）
+  spread: 0.25,   // 离采样点越远越晚起振（秒/米），像一圈小涟漪
+  spacing: 0.22,  // 隔多远记一个采样点（米）
+};
+interface Stir { x: number; z: number; t0: number; amp: number; dx: number; dz: number }
+const stirs: (Stir | null)[] = Array(S.STIR_SLOTS).fill(null);
+let stirNext = 0;
+let stirLast: { x: number; z: number; t: number } | null = null;
+const _ray = new THREE.Raycaster();
+const _plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -CANOPY_Y);
+const _hit = new THREE.Vector3();
+const stirLife = () => params.swingRise + params.swingDecay * 3 + STIR.radius * 3 * STIR.spread;
+window.addEventListener('pointermove', (e) => {
+  const now = performance.now() / 1000;
+  _ray.setFromCamera(new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, 1 - (e.clientY / window.innerHeight) * 2), camera);
+  if (!_ray.ray.intersectPlane(_plane, _hit)) return;
+  const last = stirLast;
+  if (!last || now - last.t > 0.25) { stirLast = { x: _hit.x, z: _hit.z, t: now }; return; } // 停过一会儿：重新起笔
+  const dx = _hit.x - last.x, dz = _hit.z - last.z, d = Math.hypot(dx, dz);
+  if (d < STIR.spacing) return;
+  const speed = d / Math.max(now - last.t, 1e-3);
+  const amp = STIR.gain * Math.min(speed / STIR.speedRef, 1.5);
+  stirs[stirNext] = { x: _hit.x, z: _hit.z, t0: now, amp, dx: dx / d, dz: dz / d };
+  stirNext = (stirNext + 1) % stirs.length;
+  stirLast = { x: _hit.x, z: _hit.z, t: now };
+});
+
 /** 铺平时风跟着归零 */
 let windFade = 1;
 /** 一阵风：开始时刻、强度、风向，以及这个风向上画面的范围（算到达时刻用） */
@@ -608,20 +601,13 @@ function render() {
     sunBase.x + params.sunDrift * Math.sin(time * 0.043),
     sunBase.y + params.sunDrift * 0.6 * Math.sin(time * 0.029),
   );
-  // 太阳的世界方向：默认镜头下，屏幕上太阳位置对应的那条视线。太阳是固定在天上的，
-  // 视差转镜头时，它在屏幕上的位置按当前镜头重新投影
-  {
-    const pos = camera.position.clone(), q = camera.quaternion.clone();
-    camera.position.copy(CAM_POS0);
-    camera.quaternion.copy(CAM_Q0);
-    camera.updateMatrixWorld();
-    brickUniforms.uSunDir.value.set(sunNdc.x, sunNdc.y, 0.5).unproject(camera).sub(camera.position).normalize();
-    camera.position.copy(pos);
-    camera.quaternion.copy(q);
-    camera.updateMatrixWorld();
-    const p = camera.position.clone().addScaledVector(brickUniforms.uSunDir.value, 50).project(camera);
-    sunNdc.set(p.x, p.y);
-  }
+  // 太阳的世界方向：屏幕上太阳位置对应的那条视线
+  camera.updateMatrixWorld();
+  brickUniforms.uSunDir.value
+    .set(sunNdc.x, sunNdc.y, 0.5)
+    .unproject(camera)
+    .sub(camera.position)
+    .normalize();
   {
     // 阵风：每帧只把“已经吹了多久”传进去，砖的状态全在着色器里按位置和时间算
     const life = gustLife();
@@ -634,6 +620,17 @@ function render() {
       if (g) brickUniforms.uGustS.value[i].set(g.sMin, params.waveSweep / (g.sMax - g.sMin));
     }
     brickUniforms.uTipLag.value = params.tipLag;
+    // 鼠标划过留下的采样点
+    const sLife = stirLife();
+    for (let i = 0; i < stirs.length; i++) {
+      const st = stirs[i];
+      const age = st ? time - st.t0 : -1;
+      if (st && age > sLife && params.frozenTime === null) stirs[i] = null;
+      const live = st && age >= 0 && age <= sLife;
+      brickUniforms.uStir.value[i].set(st?.x ?? 0, st?.z ?? 0, live ? age : -1, st?.amp ?? 0);
+      brickUniforms.uStirDir.value[i].set(st?.dx ?? 1, st?.dz ?? 0);
+    }
+    brickUniforms.uStirShape.value.set(1 / (STIR.radius * STIR.radius), STIR.spread);
     brickUniforms.uDroopRoot.value.set(DROOP_ROOT.x, DROOP_ROOT.z, 1 / DROOP_ROOT.far, params.droopRoot);
     brickUniforms.uDroopA.value.set(params.droopM, params.droopLag, params.droopHold, params.droopPivot);
     brickUniforms.uDroopC.value.set(params.droopProbeT, params.droopProbe, params.droopPause, 0);
@@ -705,7 +702,6 @@ renderer.setAnimationLoop(() => {
   const now = performance.now() / 1000;
   stepFlatten();
   stepWind(now);
-  stepParallax(now);
   render();
 });
 
@@ -720,11 +716,11 @@ const DEBUG = import.meta.env.DEV || query.has('debug');
 const gui = new GUI({ title: '调试' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
 {
-  const f = gui.addFolder('鼠标视差');
-  f.add(PARALLAX, 'maxDeg', 0, 6, 0.1).name('最多转 (°)');
-  f.add(PARALLAX, 'follow', 0.1, 4, 0.05).name('跟随快慢 (秒)');
-  f.add(PARALLAX, 'back', 0.1, 6, 0.05).name('回位快慢 (秒)');
-  f.add(PARALLAX, 'idle', 0.5, 15, 0.5).name('停住多久回位 (秒)');
+  const f = gui.addFolder('鼠标划过起风');
+  f.add(STIR, 'gain', 0, 2, 0.01).name('强度');
+  f.add(STIR, 'radius', 0.1, 2, 0.01).name('范围 (米)');
+  f.add(STIR, 'speedRef', 0.3, 10, 0.1).name('划多快算满强度 (米/秒)');
+  f.add(STIR, 'spread', 0, 1.5, 0.01).name('向外扩散的滞后 (秒/米)');
   f.close();
 }
 {
@@ -815,7 +811,6 @@ function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0, 
   const savedSun = sunBase.clone();
   sunBase.set(...sun);
   Object.assign(params, { archDeg, chaos, bloom, frozenTime: shotCtl.time });
-  poseCamera(0, 0); // 截图一律用默认镜头
   brickUniforms.uDebug.value = debug;
   setSize(SHOT_W, SHOT_H, 1);
   render();
@@ -945,7 +940,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, PARALLAX, poseCamera,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
