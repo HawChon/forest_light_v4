@@ -78,11 +78,8 @@ const params = {
   droopTip: 0.5,
   droopTipPow: 2.3,
   droopFlat: 1,
-  /** 风止后的余晃：幅度（占最低点）、每轮（秒）、衰减（秒）、抬回开始后多久接上（抬回时间常数的倍数） */
-  droopAfter: 0.2,
-  droopAfterT: 1.5,
-  droopAfterDecay: 2,
-  droopAfterAt: 4,
+  /** 风止后小晃动顺着摆下去的衰减时间（秒） */
+  droopAfterDecay: 1.6,
   /** 摆动频率（Hz）、衰减时间（秒）、起振时间（秒） */
   swingHz: 1.1,
   swingDecay: 2.8,
@@ -463,7 +460,7 @@ const gustLife = () => Math.max(
   params.waveSweep + params.tipLag + params.swingRise + params.swingDecay * 4,
   // 下坠：滞后 + 快探 + 顿 + 最长保持 + 抬回 + 余晃
   params.droopLag + params.droopProbeT + params.droopPause + params.droopHold * 1.25 +
-    params.droopUp * Math.max(6, params.droopAfterAt) + params.droopAfterDecay * 4,
+    Math.max(params.droopUp * 6, params.droopAfterDecay * 5),
 );
 
 /** 来一阵风。offsetDeg：相对默认风向偏多少度。有空槽用空槽，没有就顶掉最早的那一阵。 */
@@ -591,7 +588,7 @@ function render() {
     brickUniforms.uDroopA.value.set(params.droopM, params.droopLag, params.droopHold, params.droopPivot);
     brickUniforms.uDroopC.value.set(params.droopProbeT, params.droopProbe, params.droopPause, 0);
     brickUniforms.uDroopD.value.set(params.droopTip, params.droopTipPow, params.droopFlat, 0);
-    brickUniforms.uDroopE.value.set(params.droopAfter, params.droopAfterT, params.droopAfterDecay, params.droopAfterAt);
+    brickUniforms.uDroopE.value.set(0, 0, params.droopAfterDecay, 0);
     brickUniforms.uDroopB.value.set(params.droopDown, params.droopUp, params.droopSwayHz, params.droopSway);
     brickUniforms.uWindAmt.value = params.wind * windFade;
     brickUniforms.uSwing.value.set(params.swingHz, params.swingDecay, params.swingRise);
@@ -714,10 +711,7 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
   d.add(params, 'droopTip', 0, 1.5, 0.01).name('枝梢多弯（边缘多出的比例）');
   d.add(params, 'droopTipPow', 1, 6, 0.1).name('多弯集中在梢头（指数）');
   d.add(params, 'droopFlat', 0.5, 1, 0.01).name('末段持平起点（1 = 不持平）');
-  d.add(params, 'droopAfter', 0, 0.6, 0.01).name('风止余晃：幅度');
-  d.add(params, 'droopAfterT', 0.5, 3, 0.05).name('风止余晃：每轮 (秒)');
-  d.add(params, 'droopAfterDecay', 0.3, 6, 0.1).name('风止余晃：衰减 (秒)');
-  d.add(params, 'droopAfterAt', 0, 6, 0.1).name('风止余晃：抬回后多久接（×抬回快慢）');
+  d.add(params, 'droopAfterDecay', 0.3, 8, 0.1).name('风止后小晃动衰减 (秒)');
   d.add(brickUniforms.uDroopBricks, 'value', 0, 1, 1).name('砖也跟着（0 = 只动枝条）');
 }
 gui.add(sunCtl, 'inside').name('太阳在留白里').onChange(sunCtl.apply);

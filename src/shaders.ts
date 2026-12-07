@@ -16,7 +16,7 @@ uniform vec4 uDroopA;     // 下沉幅度（米）、比叶子晚（秒）、受
 uniform vec4 uDroopB;     // 慢压时间常数、抬回时间常数（秒）、小晃动频率（Hz）、小晃动幅度（占比）
 uniform vec4 uDroopC;     // 快探时长（秒）、快探幅度（占总下沉）、顿的时长（秒）、未用
 uniform vec4 uDroopD;     // 枝梢多弯：最远处多出的比例、弯曲集中程度（指数）、末段持平的起点（1 = 不持平）、未用
-uniform vec4 uDroopE;     // 风止后的余晃：幅度（占最低点）、每轮时长（秒）、衰减时间（秒）、从抬回开始后多久接上（抬回时间常数的倍数）
+uniform vec4 uDroopE;     // 未用、未用、风止后小晃动的衰减时间（秒）、未用
 
 float droopShape(vec2 p) {
   // 支点放在主干进画面的地方附近：支点以内不动，以外线性增加
@@ -42,7 +42,7 @@ float droopPress(float s) {
 }
 // 此刻整棵树压下去多少（按强度加权，未乘形状和幅度）。与位置无关
 float droopAmt() {
-  float sum = 0.0, sway = 0.0, after = 0.0;
+  float sum = 0.0, sway = 0.0;
   float t2 = uDroopC.x + uDroopC.z;
   for (int i = 0; i < 4; i++) {
     vec4 g = uGust[i];
@@ -53,17 +53,18 @@ float droopAmt() {
     if (s <= 0.0) continue;
     // 受风期间一直压着，风止后抬回；一阵风只下去、起来一次
     float hold = t2 + uDroopA.z * (0.5 + 0.5 * min(g.y, 1.5));
-    float e = s > hold ? droopPress(hold) * (1.0 - critStep(s - hold, uDroopB.y)) : droopPress(s);
+    // 抬回时慢压的趋势不立刻停，乘上一个从 1 平滑降到 0 的因子：风止那一刻不会刹一下
+    float e = droopPress(s) * (1.0 - critStep(s - hold, uDroopB.y));
     sum += g.y * e;
-    // 压在低处时的小晃动：很慢，只跟着慢压那一段出现
-    float w = clamp((e - uDroopC.y) / max(1.0 - uDroopC.y, 1e-3), 0.0, 1.0);
+    // 压在低处时的小晃动：很慢，跟着慢压那一段长出来。风止后不另起新的摆动，
+    // 就是这一个晃动顺着当前方向接着摆，幅度慢慢衰减（位置和速度都是连续的）
+    float wHold = clamp((droopPress(hold) - uDroopC.y) / max(1.0 - uDroopC.y, 1e-3), 0.0, 1.0);
+    // 衰减包络 (1 + x)·e^(−x)：起步时斜率为零，风止那一刻不会顿一下
+    float w = s > hold ? wHold * (1.0 - critStep(s - hold, uDroopE.z))
+                       : clamp((e - uDroopC.y) / max(1.0 - uDroopC.y, 1e-3), 0.0, 1.0);
     sway += g.y * w * sin(6.2832 * uDroopB.z * max(s - t2, 0.0));
-    // 抬回快到顶时接几轮余晃，逐轮变小；起步方向和抬回一致（往上），所以接得上
-    float xa = s - hold - uDroopE.w * uDroopB.y;
-    if (xa > 0.0) after += g.y * droopPress(hold) * exp(-xa / uDroopE.z) * -sin(6.2832 * xa / uDroopE.y);
   }
-  // 几阵叠在一起时不会无限往下沉
-  return (sum / (1.0 + 0.35 * sum) + uDroopB.w * sway + uDroopE.x * after) * uWindAmt;
+  return (sum / (1.0 + 0.35 * sum) + uDroopB.w * sway) * uWindAmt;
 }
 // 这个位置往下沉多少（米，正数 = 往下）
 float droopAt(vec2 p) {
