@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import GUI from 'lil-gui';
 import { buildLayout, defaultParams, planeToNdc, type CameraSpec, type Polyline } from './layout.ts';
 import * as S from './shaders.ts';
+const { GUST_SLOTS } = S;
 
 // ---------- 常量：镜头、色板 ----------
 
@@ -75,11 +76,11 @@ const params = {
   droopSwayHz: 0.4,
   droopSway: 0.15,
   /** 枝梢多弯：最远处比线性多出的比例（0.5 → 根部 1、中部 1.1、边缘 1.5）、指数；末段持平的起点（1 = 不持平，0.83 = 最后六分之一持平） */
-  droopTip: 0.5,
+  droopTip: 1.28,
   droopTipPow: 2.3,
   droopFlat: 1,
   /** 风止后小晃动顺着摆下去的衰减时间（秒） */
-  droopAfterDecay: 1.6,
+  droopAfterDecay: 4.9,
   /** 摆动频率（Hz）、衰减时间（秒）、起振时间（秒） */
   swingHz: 1.1,
   swingDecay: 2.8,
@@ -180,8 +181,8 @@ const brickUniforms = {
   uThickContrast: { value: 0.25 },
   uBranchCol: { value: rgb(PALETTE.branch) },
   uJitGain: { value: 0.15 },
-  uGust: { value: [0, 1, 2, 3].map(() => new THREE.Vector4(-1, 0, 1, 0)) },
-  uGustS: { value: [0, 1, 2, 3].map(() => new THREE.Vector2(0, 1)) },
+  uGust: { value: Array.from({ length: GUST_SLOTS }, () => new THREE.Vector4(-1, 0, 1, 0)) },
+  uGustS: { value: Array.from({ length: GUST_SLOTS }, () => new THREE.Vector2(0, 1)) },
   uTipLag: { value: 0.5 },
   uWindAmt: { value: 1 },
   uDroopRoot: { value: new THREE.Vector4() },
@@ -336,7 +337,7 @@ const dustUniforms = {
 let dustMesh: THREE.InstancedMesh | null = null;
 {
   const BASE = 52;        // 平时就有的
-  const DUST = BASE * 5;  // 再给四个风槽各留一份：起风后抖下来，数量翻倍
+  const DUST = BASE * (1 + GUST_SLOTS);  // 再给每个风槽各留一份：起风后抖下来，数量翻倍
   // 脱落处：屏幕上离留白边界线不远的砖
   const [lx0, ly0, lx1, ly1] = defaultParams.skyLine;
   const ll = Math.hypot(lx1 - lx0, ly1 - ly0);
@@ -454,7 +455,7 @@ let windFade = 1;
 /** 一阵风：开始时刻、强度、风向，以及这个风向上画面的范围（算到达时刻用） */
 interface Gust { t0: number; amp: number; dx: number; dz: number; sMin: number; sMax: number }
 /** 四个风槽；null = 空槽 */
-const gusts: (Gust | null)[] = [null, null, null, null];
+const gusts: (Gust | null)[] = Array(GUST_SLOTS).fill(null);
 /** 一阵风从起到静要多久：扫过画面 + 枝梢滞后 + 起振 + 衰减到 2% 以下 */
 const gustLife = () => Math.max(
   params.waveSweep + params.tipLag + params.swingRise + params.swingDecay * 4,
@@ -575,7 +576,7 @@ function render() {
   {
     // 阵风：每帧只把“已经吹了多久”传进去，砖的状态全在着色器里按位置和时间算
     const life = gustLife();
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < GUST_SLOTS; i++) {
       const g = gusts[i];
       const age = g ? time - g.t0 : -1;
       if (g && age > life && params.frozenTime === null) gusts[i] = null;

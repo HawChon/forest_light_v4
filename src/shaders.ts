@@ -1,12 +1,15 @@
 // 全部着色器。颜色一律按显示用的 sRGB 数值直接写，不做线性空间转换和色调映射。
 
+/** 同时最多几阵风。下坠和风止后的晃动拖得长，四个槽在自动起风时经常被挤满 */
+export const GUST_SLOTS = 6;
+
 // 风的共用部分：阵风槽位，以及枝叶一起下坠的高度场。砖和枝条两个着色器都包含这一段，
 // 所以同一个位置、同一时刻，枝条和砖下沉得一样多，读起来是一体的。
 export const windChunk = /* glsl */ `
-// 同时最多四阵。每阵：已经吹了多久（秒，负数 = 空槽）、强度、风向 x、风向 z；
+// 同时最多 GUST_SLOTS 阵。每阵：已经吹了多久（秒，负数 = 空槽）、强度、风向 x、风向 z；
 // 以及这个风向上画面最上风处的位置、1/波速
-uniform vec4 uGust[4];
-uniform vec2 uGustS[4];
+uniform vec4 uGust[${GUST_SLOTS}];
+uniform vec2 uGustS[${GUST_SLOTS}];
 uniform float uWindAmt;   // 整体缩放（“风”× 铺平）
 
 // ---- 下坠：只动竖直方向。整片树冠绕主干入口往下倾一个角度：下沉量随离入口的距离线性增加，
@@ -44,7 +47,7 @@ float droopPress(float s) {
 float droopAmt() {
   float sum = 0.0, sway = 0.0;
   float t2 = uDroopC.x + uDroopC.z;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < ${GUST_SLOTS}; i++) {
     vec4 g = uGust[i];
     if (g.x < 0.0) continue;
     // 以风到主干入口的时刻为准（入口在画面外上风处时按 0 算）
@@ -139,7 +142,7 @@ void main() {
   float freq = uSwing.x * (1.0 + 0.1 * aJit.y);
   vec2 windVec = vec2(0.0);
   float resp = 0.0;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < ${GUST_SLOTS}; i++) {
     vec4 g = uGust[i];
     if (g.x < 0.0) continue;
     float arrive = (dot(aCell.xy, g.zw) - uGustS[i].x) * uGustS[i].y + uTipLag * aSoft.y;
@@ -533,9 +536,9 @@ void main() {
 // 位置完全由时间和种子算出，不存状态。
 export const dustVert = /* glsl */ `
 attribute vec4 aSeed;
-attribute vec3 aStart;    // 脱落处的面内坐标；种类（0 = 平时就有的，1～4 = 第几个风槽抖下来的）
+attribute vec3 aStart;    // 脱落处的面内坐标；种类（0 = 平时就有的，1～GUST_SLOTS = 第几个风槽抖下来的）
 uniform float uTime, uY0, uAspect;
-uniform vec4 uGust[4];    // 同砖：已经吹了多久（负数 = 空槽）、强度、风向
+uniform vec4 uGust[${GUST_SLOTS}];    // 同砖：已经吹了多久（负数 = 空槽）、强度、风向
 uniform float uWindAmt;   // 风的整体大小
 uniform vec2 uSun;
 varying float vAlpha;
