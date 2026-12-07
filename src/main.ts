@@ -105,6 +105,48 @@ camera.position.set(0, CAM.height, 0);
   const p = THREE.MathUtils.degToRad(CAM.pitchDeg);
   camera.lookAt(0, CAM.height + Math.sin(p), -Math.cos(p));
 }
+// 默认姿态。鼠标视差是绕“视线中心落在树冠面上的那一点”转几度，转完再算回这里
+const CAM_POS0 = camera.position.clone();
+const CAM_Q0 = camera.quaternion.clone();
+const CAM_PIVOT = (() => {
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(CAM_Q0);
+  return CAM_POS0.clone().addScaledVector(fwd, (CANOPY_Y - CAM_POS0.y) / fwd.y);
+})();
+const _pq = new THREE.Quaternion(), _pe = new THREE.Euler(0, 0, 0, 'YXZ');
+/** 把镜头放到视差 (x, y) 处，x、y 是 −1..1，乘上最大角度。0, 0 = 默认位置 */
+function poseCamera(x: number, y: number) {
+  const max = THREE.MathUtils.degToRad(PARALLAX.maxDeg);
+  // 在镜头自己的坐标里转：左右绕镜头的上方向，上下绕镜头的右方向
+  _pe.set(y * max, -x * max, 0);
+  _pq.setFromEuler(_pe);
+  const q = CAM_Q0.clone().multiply(_pq).multiply(CAM_Q0.clone().invert()); // 换到世界坐标
+  camera.position.copy(CAM_POS0).sub(CAM_PIVOT).applyQuaternion(q).add(CAM_PIVOT);
+  camera.quaternion.copy(q).multiply(CAM_Q0);
+  camera.updateMatrixWorld();
+}
+/** 鼠标视差：跟着指针慢慢转过去；指针离开窗口或停住一会儿后，慢慢回到默认位置 */
+const PARALLAX = {
+  maxDeg: 2,     // 最多转几度
+  follow: 0.9,   // 跟随的时间常数（秒）
+  back: 1.8,     // 回位的时间常数（秒）
+  idle: 4,       // 指针停住多久后回位（秒）
+  cur: new THREE.Vector2(), target: new THREE.Vector2(), lastMove: -1e9, lastT: 0,
+};
+window.addEventListener('pointermove', (e) => {
+  PARALLAX.target.set((e.clientX / window.innerWidth) * 2 - 1, 1 - (e.clientY / window.innerHeight) * 2);
+  PARALLAX.lastMove = performance.now() / 1000;
+});
+document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) PARALLAX.lastMove = -1e9; }); // 指针离开窗口
+window.addEventListener('blur', () => { PARALLAX.lastMove = -1e9; });
+function stepParallax(now: number) {
+  const P = PARALLAX;
+  const dt = Math.min(0.1, Math.max(0, now - P.lastT));
+  P.lastT = now;
+  const back = now - P.lastMove > P.idle;
+  const goal = back ? new THREE.Vector2() : P.target;
+  P.cur.lerp(goal, 1 - Math.exp(-dt / (back ? P.back : P.follow)));
+  poseCamera(P.cur.x, P.cur.y);
+}
 
 const scene = new THREE.Scene();
 // 太阳的两个候选位置：画面外一点（默认）、留白里面
@@ -145,7 +187,7 @@ const shared = {
 // 可用 ?side=0.37 临时改砖的边长做对比。厚度场和高度场的尺度按米定，不跟着砖变
 const SIDE = Number(query.get('side') ?? defaultParams.side);
 const layout = buildLayout({ ...defaultParams, side: SIDE }, CAM, CANOPY_Y - CAM.height);
-console.info('[layout]', layout.stats);
+if (import.meta.env.DEV) console.info('[layout]', layout.stats);
 
 const brickUniforms = {
   ...shared,
@@ -566,13 +608,20 @@ function render() {
     sunBase.x + params.sunDrift * Math.sin(time * 0.043),
     sunBase.y + params.sunDrift * 0.6 * Math.sin(time * 0.029),
   );
-  // 太阳的世界方向：屏幕上太阳位置对应的那条视线
-  camera.updateMatrixWorld();
-  brickUniforms.uSunDir.value
-    .set(sunNdc.x, sunNdc.y, 0.5)
-    .unproject(camera)
-    .sub(camera.position)
-    .normalize();
+  // 太阳的世界方向：默认镜头下，屏幕上太阳位置对应的那条视线。太阳是固定在天上的，
+  // 视差转镜头时，它在屏幕上的位置按当前镜头重新投影
+  {
+    const pos = camera.position.clone(), q = camera.quaternion.clone();
+    camera.position.copy(CAM_POS0);
+    camera.quaternion.copy(CAM_Q0);
+    camera.updateMatrixWorld();
+    brickUniforms.uSunDir.value.set(sunNdc.x, sunNdc.y, 0.5).unproject(camera).sub(camera.position).normalize();
+    camera.position.copy(pos);
+    camera.quaternion.copy(q);
+    camera.updateMatrixWorld();
+    const p = camera.position.clone().addScaledVector(brickUniforms.uSunDir.value, 50).project(camera);
+    sunNdc.set(p.x, p.y);
+  }
   {
     // 阵风：每帧只把“已经吹了多久”传进去，砖的状态全在着色器里按位置和时间算
     const life = gustLife();
@@ -626,20 +675,16 @@ function fit() {
 window.addEventListener('resize', fit);
 fit();
 
-// ---------- 调试面板 ----------
-
 // ---------- 铺平 / 释放 ----------
 // 把拱度和乱度一起缓动到 0，停一会儿，再缓动回原值（M2 加上风以后，风也一起）。
 
 const flatten = { active: false, t0: 0, arch: 0, chaos: 0 };
 const FLAT_DOWN = 1.6, FLAT_HOLD = 1.6, FLAT_UP = 2.2;
 const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
-const flatBtn = document.getElementById('flatten') as HTMLButtonElement | null;
 
 function startFlatten() {
   if (flatten.active) return;
   Object.assign(flatten, { active: true, t0: performance.now() / 1000, arch: params.archDeg, chaos: params.chaos });
-  if (flatBtn) flatBtn.disabled = true;
 }
 function stepFlatten() {
   if (!flatten.active) return;
@@ -651,16 +696,16 @@ function stepFlatten() {
   else {
     k = 1;
     flatten.active = false;
-    if (flatBtn) flatBtn.disabled = false;
   }
   params.archDeg = flatten.arch * k;
   params.chaos = flatten.chaos * k;
   windFade = k;
 }
-flatBtn?.addEventListener('click', startFlatten);
 renderer.setAnimationLoop(() => {
+  const now = performance.now() / 1000;
   stepFlatten();
-  stepWind(performance.now() / 1000);
+  stepWind(now);
+  stepParallax(now);
   render();
 });
 
@@ -669,8 +714,19 @@ const sunCtl = {
   apply() { sunBase.set(...(sunCtl.inside ? SUN_IN : SUN_OUT)); },
 };
 
-const gui = new GUI({ title: 'M2' });
+// ---------- 调试面板：只在开发时或网址带 ?debug 时出现 ----------
+
+const DEBUG = import.meta.env.DEV || query.has('debug');
+const gui = new GUI({ title: '调试' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
+{
+  const f = gui.addFolder('鼠标视差');
+  f.add(PARALLAX, 'maxDeg', 0, 6, 0.1).name('最多转 (°)');
+  f.add(PARALLAX, 'follow', 0.1, 4, 0.05).name('跟随快慢 (秒)');
+  f.add(PARALLAX, 'back', 0.1, 6, 0.05).name('回位快慢 (秒)');
+  f.add(PARALLAX, 'idle', 0.5, 15, 0.5).name('停住多久回位 (秒)');
+  f.close();
+}
 {
   const f = gui.addFolder('风');
   f.add(windRhythm, 'auto').name('自动起风');
@@ -741,6 +797,7 @@ gui.add(brickUniforms.uThickHi, 'value', 0.6, 1.1, 0.01).name('薄处色阶');
 gui.add(brickUniforms.uThickContrast, 'value', 0.05, 0.5, 0.01).name('厚度对比（越小越硬）');
 gui.add(branchUniforms.uTipFade, 'value', 0, 1, 0.01).name('枝梢化开');
 gui.add(brickUniforms.uBleed, 'value', 0, 1, 0.01).name('枝梢渗染');
+if (!DEBUG) gui.destroy();
 
 // ---------- 里程碑截图（仅开发时） ----------
 // 输出一张 2×2：上排 参考图 | 本作，下排是各自的灰度版。存进 screenshots/。
@@ -758,6 +815,7 @@ function renderFrame(archDeg: number, chaos: number, bloom: boolean, debug = 0, 
   const savedSun = sunBase.clone();
   sunBase.set(...sun);
   Object.assign(params, { archDeg, chaos, bloom, frozenTime: shotCtl.time });
+  poseCamera(0, 0); // 截图一律用默认镜头
   brickUniforms.uDebug.value = debug;
   setSize(SHOT_W, SHOT_H, 1);
   render();
@@ -887,7 +945,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, PARALLAX, poseCamera,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
