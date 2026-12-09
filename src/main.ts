@@ -6,7 +6,6 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import GUI from 'lil-gui';
 import { buildLayout, defaultParams, planeToNdc, type CameraSpec, type Polyline } from './layout.ts';
 import * as S from './shaders.ts';
-import { NOON, deriveBlue, deriveNight, deriveSunset, type Palette } from './palette.ts';
 const { GUST_SLOTS } = S;
 
 // ---------- 常量：镜头、色板 ----------
@@ -22,46 +21,23 @@ const CAM: CameraSpec = {
 const CANOPY_Y = 6;
 const BRANCH_Y = CANOPY_Y - 0.12; // 枝条在砖块下方，离镜头更近
 
-const PALETTE = NOON;
+const PALETTE = {
+  sunCore: '#FFFDF2',
+  skyNear: '#F4F1CF',
+  skyFar: '#DFECE0',
+  // 最暗 → 透亮，全程暖黄绿。“厚”和“最暗”两档只出现在枝条两侧
+  brick: ['#4A6A33', '#68893F', '#8CAD52', '#AFC865', '#D3E08A'],
+  warm: '#D3E08A',
+  thinnest: '#EEF2C2', // “极薄”：只给叶影亮处且有明显倾角的砖
+  branch: '#16261C',
+  glowTint: '#FFF1C4',
+};
 
 /** 直接取 sRGB 数值，不经过 three 的颜色管理。 */
 function rgb(hex: string): THREE.Vector3 {
   const n = parseInt(hex.slice(1), 16);
   return new THREE.Vector3(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
 }
-
-/** 画面里正在用的颜色。各个 uniform 共用这些 Vector3，换色板时原地改值 */
-const PAL = {
-  sunCore: rgb(PALETTE.sunCore),
-  skyNear: rgb(PALETTE.skyNear),
-  skyFar: rgb(PALETTE.skyFar),
-  brick: PALETTE.brick.map(rgb),
-  warm: rgb(PALETTE.warm),
-  thinnest: rgb(PALETTE.thinnest),
-  branch: rgb(PALETTE.branch),
-  glowTint: rgb(PALETTE.glowTint),
-};
-function applyPalette(p: Palette) {
-  PAL.sunCore.copy(rgb(p.sunCore));
-  PAL.skyNear.copy(rgb(p.skyNear));
-  PAL.skyFar.copy(rgb(p.skyFar));
-  p.brick.forEach((c, i) => PAL.brick[i].copy(rgb(c)));
-  PAL.warm.copy(rgb(p.warm));
-  PAL.thinnest.copy(rgb(p.thinnest));
-  PAL.branch.copy(rgb(p.branch));
-  PAL.glowTint.copy(rgb(p.glowTint));
-  document.body.style.background = p.skyFar;
-}
-
-/** 推出来的几版色板，先挑，挑定了再接真实时间 */
-const PREVIEWS: Record<string, Palette> = {
-  正午: NOON,
-  日落: deriveSunset(0.3),
-  '蓝调 A（绿里带蓝）': deriveBlue(0.35),
-  '蓝调 B（蓝绿各半）': deriveBlue(0.65),
-  '蓝调 C（全蓝）': deriveBlue(1),
-  '夜晚（B 压暗）': deriveNight(deriveBlue(0.65), 0.55),
-};
 
 const params = {
   archDeg: 35,
@@ -161,9 +137,9 @@ const shared = {
     fragmentShader: S.skyFrag,
     uniforms: {
       ...shared,
-      uCore: { value: PAL.sunCore },
-      uNear: { value: PAL.skyNear },
-      uFar: { value: PAL.skyFar },
+      uCore: { value: rgb(PALETTE.sunCore) },
+      uNear: { value: rgb(PALETTE.skyNear) },
+      uFar: { value: rgb(PALETTE.skyFar) },
     },
     depthTest: false,
     depthWrite: false,
@@ -188,12 +164,12 @@ const brickUniforms = {
   uChaosSlope: { value: 10 },
   uY0: { value: CANOPY_Y },
   uScale: { value: 1.005 },
-  uC0: { value: PAL.brick[0] },
-  uC1: { value: PAL.brick[1] },
-  uC2: { value: PAL.brick[2] },
-  uC3: { value: PAL.brick[3] },
-  uC4: { value: PAL.brick[4] },
-  uWarm: { value: PAL.warm },
+  uC0: { value: rgb(PALETTE.brick[0]) },
+  uC1: { value: rgb(PALETTE.brick[1]) },
+  uC2: { value: rgb(PALETTE.brick[2]) },
+  uC3: { value: rgb(PALETTE.brick[3]) },
+  uC4: { value: rgb(PALETTE.brick[4]) },
+  uWarm: { value: rgb(PALETTE.warm) },
   uTiltGain: { value: 0.45 },
   uWash: { value: 0.25 },
   uGrain: { value: 0.025 },
@@ -203,7 +179,7 @@ const brickUniforms = {
   uShadeTilt: { value: 0.25 },
   uTime: { value: 0 },
   uDebug: { value: 0 },
-  uC5: { value: PAL.thinnest },
+  uC5: { value: rgb(PALETTE.thinnest) },
   uThick: { value: null as THREE.Texture | null },
   uThickRect: { value: new THREE.Vector4() },
   uSunGain: { value: 0.14 },
@@ -213,7 +189,7 @@ const brickUniforms = {
   uThickLo: { value: 0.28 },
   uThickHi: { value: 1.0 },
   uThickContrast: { value: 0.25 },
-  uBranchCol: { value: PAL.branch },
+  uBranchCol: { value: rgb(PALETTE.branch) },
   uJitGain: { value: 0.15 },
   uGust: { value: Array.from({ length: GUST_SLOTS }, () => new THREE.Vector4(-1, 0, 1, 0)) },
   uGustS: { value: Array.from({ length: GUST_SLOTS }, () => new THREE.Vector2(0, 1)) },
@@ -337,7 +313,7 @@ const analysisVisible = () => brickUniforms.uAnalysis.value > 0 || boxes.some((b
 let branchMesh: THREE.Mesh | null = null;
 const branchUniforms = {
   ...shared,
-  uColor: { value: PAL.branch },
+  uColor: { value: rgb(PALETTE.branch) },
   uSide: { value: SIDE },
   uTipFade: { value: 1 },
   // 下坠和砖共用同一组 uniform 对象
@@ -424,8 +400,8 @@ const dustUniforms = {
   uTime: { value: 0 },
   uY0: { value: CANOPY_Y },
   uDust: { value: 1 },
-  uLeaf: { value: PAL.brick[3] },
-  uCore: { value: PAL.sunCore },
+  uLeaf: { value: rgb(PALETTE.brick[3]) },
+  uCore: { value: rgb(PALETTE.sunCore) },
   uGust: brickUniforms.uGust,
   uWindAmt: brickUniforms.uWindAmt,
 };
@@ -498,7 +474,7 @@ const mixPass = new ShaderPass(
       tDiffuse: { value: null },
       tBloom: { value: null },
       uStrength: { value: 0 },
-      uTint: { value: PAL.glowTint },
+      uTint: { value: rgb(PALETTE.glowTint) },
       uTime: { value: 0 },
       uRays: { value: 0 },
       uFilm: { value: 0 },
@@ -1014,11 +990,6 @@ const DEBUG = import.meta.env.DEV || query.has('debug');
 const gui = new GUI({ title: '调试' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
 {
-  const f = gui.addFolder('色板（预览）');
-  const sel = { name: '正午' };
-  f.add(sel, 'name', Object.keys(PREVIEWS)).name('时段').onChange((k: string) => applyPalette(PREVIEWS[k]));
-}
-{
   const f = gui.addFolder('解析层');
   f.add(ANALYSIS, 'on').name('解析层');
   f.add(ANALYSIS, 'gridAlpha', 0, 1, 0.01).name('格子线浓度');
@@ -1264,7 +1235,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, clockNow, WEATHER, applyTier, PREVIEWS, applyPalette,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, clockNow, WEATHER, applyTier,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
