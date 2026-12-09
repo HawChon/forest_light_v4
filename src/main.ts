@@ -731,7 +731,7 @@ type Tier = 'calm' | 'breeze' | 'windy';
 const TIERS: Record<Tier, { breezeMin: number; breezeMax: number; bigMin: number; bigMax: number }> = {
   calm: { breezeMin: 9, breezeMax: 18, bigMin: 80, bigMax: 180 },
   breeze: { breezeMin: 6, breezeMax: 12, bigMin: 40, bigMax: 90 },
-  windy: { breezeMin: 6, breezeMax: 12, bigMin: 32, bigMax: 70 },
+  windy: { breezeMin: 6, breezeMax: 12, bigMin: 32, bigMax: 60 },
 };
 const TIER_NAME: Record<Tier, string> = { calm: '无风', breeze: '微风', windy: '大风' };
 const WEATHER = {
@@ -956,20 +956,8 @@ function stepFlatten() {
   params.chaos = flatten.chaos * k;
   windFade = k;
 }
-// ---------- 自动演示铺平：每隔几分钟来一次 ----------
-
-const demo = { on: true, min: 240, max: 360, next: 0 };
-function stepDemo(now: number) {
-  if (!demo.on) { demo.next = 0; return; }
-  if (!demo.next) demo.next = now + rr(demo.min, demo.max);
-  if (now < demo.next || flatten.active) return;
-  startFlatten();
-  demo.next = now + rr(demo.min, demo.max);
-}
-
 function frame() {
   const now = clockNow();
-  stepDemo(now);
   stepFlatten();
   stepWind(now);
   stepStir(now);
@@ -1001,13 +989,6 @@ const sunCtl = {
 const DEBUG = import.meta.env.DEV || query.has('debug');
 const gui = new GUI({ title: '调试' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
-{
-  const f = gui.addFolder('自动演示铺平');
-  f.add(demo, 'on').name('自动演示');
-  f.add(demo, 'min', 30, 900, 10).name('间隔：最短 (秒)');
-  f.add(demo, 'max', 30, 900, 10).name('间隔：最长 (秒)');
-  f.add({ left: () => console.info(`下一次铺平还有 ${(demo.next - clockNow()).toFixed(0)} 秒`) }, 'left').name('看看下一次还有多久');
-}
 {
   const f = gui.addFolder('解析层');
   f.add(ANALYSIS, 'on').name('解析层');
@@ -1254,7 +1235,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, demo, clockNow, WEATHER, applyTier,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, clockNow, WEATHER, applyTier,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
