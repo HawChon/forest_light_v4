@@ -723,6 +723,69 @@ const windRhythm = {
   pending: [] as { t: number; amp: number; off: number }[],
 };
 const rr = (a: number, b: number) => a + Math.random() * (b - a);
+
+// ---------- 天气驱动风：按 Espoo 的实测风速分三档，只改起风的间隔 ----------
+
+type Tier = 'calm' | 'breeze' | 'windy';
+/** 各档的起风间隔（秒）。微风档 = 原来的节奏；无风：微风频率砍三分之一、大风砍半；大风天：大风来得勤 */
+const TIERS: Record<Tier, { breezeMin: number; breezeMax: number; bigMin: number; bigMax: number }> = {
+  calm: { breezeMin: 9, breezeMax: 18, bigMin: 80, bigMax: 180 },
+  breeze: { breezeMin: 6, breezeMax: 12, bigMin: 40, bigMax: 90 },
+  windy: { breezeMin: 6, breezeMax: 12, bigMin: 32, bigMax: 70 },
+};
+const TIER_NAME: Record<Tier, string> = { calm: '无风', breeze: '微风', windy: '大风' };
+const WEATHER = {
+  /** auto = 按实测；其余 = 手动指定（调试用） */
+  mode: 'auto' as 'auto' | Tier,
+  lat: 60.2055,
+  lon: 24.6559,
+  calmBelow: 3,    // 平均风速低于这个（m/s）算无风
+  windyAbove: 8,   // 平均风速到这个（m/s）算大风
+  gustWindy: 14,   // 或者阵风到这个（m/s）也算大风
+  refreshMin: 15,  // 多久取一次（分钟）
+  speed: NaN,
+  gust: NaN,
+  tier: 'breeze' as Tier,
+  status: '还没取到，按微风',
+};
+function tierFromWeather(): Tier {
+  const w = WEATHER;
+  if (!Number.isFinite(w.speed)) return 'breeze'; // 取不到就按微风
+  if (w.speed >= w.windyAbove || w.gust >= w.gustWindy) return 'windy';
+  if (w.speed < w.calmBelow) return 'calm';
+  return 'breeze';
+}
+/** 换档时才改间隔，所以调试面板里手动拖的值在下一次换档前一直有效 */
+function applyTier() {
+  const t = WEATHER.mode === 'auto' ? tierFromWeather() : WEATHER.mode;
+  if (t === WEATHER.tier) return;
+  WEATHER.tier = t;
+  Object.assign(windRhythm, TIERS[t]);
+  // 已经排好的下一阵如果比新档的最长间隔还远，拉回来
+  const now = clockNow();
+  if (windRhythm.nextBig) windRhythm.nextBig = Math.min(windRhythm.nextBig, now + TIERS[t].bigMax);
+  if (windRhythm.nextBreeze) windRhythm.nextBreeze = Math.min(windRhythm.nextBreeze, now + TIERS[t].breezeMax);
+}
+async function fetchWeather() {
+  const w = WEATHER;
+  try {
+    const url =
+      `https://api.open-meteo.com/v1/forecast?latitude=${w.lat}&longitude=${w.lon}` +
+      '&current=wind_speed_10m,wind_gusts_10m&wind_speed_unit=ms';
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    w.speed = j.current.wind_speed_10m;
+    w.gust = j.current.wind_gusts_10m;
+    w.status = `${w.speed.toFixed(1)} m/s，阵风 ${w.gust.toFixed(1)} m/s（${j.current.time}）`;
+  } catch (e) {
+    w.status = `取不到（${(e as Error).message}），沿用上一次`;
+  }
+  applyTier();
+  if (import.meta.env.DEV) console.info(`[天气] ${w.status} → ${TIER_NAME[w.tier]}`);
+}
+fetchWeather();
+setInterval(fetchWeather, WEATHER.refreshMin * 60 * 1000);
 function breeze(t0?: number) {
   blow(rr(windRhythm.breezeLo, windRhythm.breezeHi), rr(-windRhythm.spread, windRhythm.spread), t0);
 }
@@ -969,12 +1032,20 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
 {
   const f = gui.addFolder('风');
   f.add(windRhythm, 'auto').name('自动起风');
+  const wf = f.addFolder('天气（Espoo）');
+  wf.add(WEATHER, 'mode', { 按实测: 'auto', 无风: 'calm', 微风: 'breeze', 大风: 'windy' }).name('档位').onChange(applyTier);
+  wf.add(WEATHER, 'status').name('实测').listen().disable();
+  wf.add({ get t() { return TIER_NAME[WEATHER.tier]; } }, 't').name('当前档').listen().disable();
+  wf.add(WEATHER, 'calmBelow', 0, 10, 0.5).name('低于此算无风 (m/s)').onChange(applyTier);
+  wf.add(WEATHER, 'windyAbove', 2, 20, 0.5).name('到此算大风 (m/s)').onChange(applyTier);
+  wf.add(WEATHER, 'gustWindy', 5, 30, 0.5).name('阵风到此也算大风 (m/s)').onChange(applyTier);
+  wf.add({ go: fetchWeather }, 'go').name('重新取一次');
   f.add({ go: () => breeze() }, 'go').name('来一阵微风');
   f.add({ go: () => bigGust() }, 'go').name('来一阵大风');
-  f.add(windRhythm, 'breezeMin', 1, 30, 0.5).name('微风间隔：最短 (秒)');
-  f.add(windRhythm, 'breezeMax', 1, 30, 0.5).name('微风间隔：最长 (秒)');
-  f.add(windRhythm, 'bigMin', 10, 180, 1).name('大风间隔：最短 (秒)');
-  f.add(windRhythm, 'bigMax', 10, 180, 1).name('大风间隔：最长 (秒)');
+  f.add(windRhythm, 'breezeMin', 1, 30, 0.5).name('微风间隔：最短 (秒)').listen();
+  f.add(windRhythm, 'breezeMax', 1, 30, 0.5).name('微风间隔：最长 (秒)').listen();
+  f.add(windRhythm, 'bigMin', 10, 180, 1).name('大风间隔：最短 (秒)').listen();
+  f.add(windRhythm, 'bigMax', 10, 180, 1).name('大风间隔：最长 (秒)').listen();
   f.add(windRhythm, 'after').name('大风后接余风');
   f.add(windRhythm, 'afterDelay', 0.5, 10, 0.1).name('余风：大风后多久 (秒)');
   f.add(windRhythm, 'afterGap', 0.5, 10, 0.1).name('余风：两阵间隔 (秒)');
@@ -1183,7 +1254,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, demo, clockNow,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, demo, clockNow, WEATHER, applyTier,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
