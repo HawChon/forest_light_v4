@@ -93,6 +93,14 @@ const params = {
   frozenTime: null as number | null,
 };
 
+// ---------- 场景时钟：页面不可见时停住，回来接着走 ----------
+
+let pausedMs = 0;
+/** 场景时间（秒）。阵风、铺平、下坠、鼠标起风全用它，所以切走再回来不会跳 */
+const clockNow = () => (performance.now() - pausedMs) / 1000;
+/** 着色器里的时间按这个周期回绕，免得单精度浮点数跑久了失准（JS 这边一直用双精度） */
+const TIME_WRAP = 3600;
+
 // ---------- 渲染器、镜头 ----------
 
 const canvas = document.getElementById('stage') as HTMLCanvasElement;
@@ -116,6 +124,9 @@ const shared = {
   uMask: { value: 0 },
   uSun: { value: sunNdc },
   uAspect: { value: CAM.aspect },
+  uWrap: { value: TIME_WRAP },
+  uRayPh: { value: new THREE.Vector2() },
+  uDrift: { value: new THREE.Vector2() },
 };
 
 // ---------- 天空 ----------
@@ -212,7 +223,7 @@ const brickUniforms = {
 // 解析层：开关带渐入渐出
 let gridMesh: THREE.LineSegments | null = null;
 const ANALYSIS = { on: false, fadeIn: 0.8, fadeOut: 0.6, gridAlpha: 0.32 };
-let analysisLast = performance.now() / 1000;
+let analysisLast = clockNow();
 /** 鼠标框出的两个范围（NDC）。新框渐入时旧框渐出；点一下全部渐出 */
 const boxes = [
   { rect: new THREE.Vector4(), a: 0, on: false },
@@ -594,7 +605,7 @@ function stepStir(now: number) {
 }
 const stirLife = () => params.swingRise + params.swingDecay * 3 + STIR.radius * 3 * STIR.spread;
 window.addEventListener('pointermove', (e) => {
-  const now = performance.now() / 1000;
+  const now = clockNow();
   _ray.setFromCamera(new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, 1 - (e.clientY / window.innerHeight) * 2), camera);
   if (!_ray.ray.intersectPlane(_plane, _hit)) return;
   const last = stirLast;
@@ -677,7 +688,7 @@ const gustLife = () => Math.max(
 );
 
 /** 来一阵风。offsetDeg：相对默认风向偏多少度。有空槽用空槽，没有就顶掉最早的那一阵。 */
-function blow(amp = 1, offsetDeg = 0, t0 = params.frozenTime ?? performance.now() / 1000) {
+function blow(amp = 1, offsetDeg = 0, t0 = params.frozenTime ?? clockNow()) {
   const a = Math.atan2(WIND.dz, WIND.dx) + THREE.MathUtils.degToRad(offsetDeg);
   const dx = Math.cos(a), dz = Math.sin(a);
   let sMin = Infinity, sMax = -Infinity;
@@ -715,7 +726,7 @@ const rr = (a: number, b: number) => a + Math.random() * (b - a);
 function breeze(t0?: number) {
   blow(rr(windRhythm.breezeLo, windRhythm.breezeHi), rr(-windRhythm.spread, windRhythm.spread), t0);
 }
-function bigGust(t0 = params.frozenTime ?? performance.now() / 1000) {
+function bigGust(t0 = params.frozenTime ?? clockNow()) {
   const w = windRhythm;
   const off = rr(-w.spread, w.spread);
   blow(rr(w.bigLo, w.bigHi), off, t0);
@@ -772,7 +783,7 @@ function setSize(w: number, h: number, pixelRatio: number) {
 function render() {
   brickUniforms.uArch.value = Math.tan(THREE.MathUtils.degToRad(params.archDeg));
   brickUniforms.uChaos.value = params.chaos;
-  const time = params.frozenTime ?? performance.now() / 1000;
+  const time = params.frozenTime ?? clockNow();
   // 太阳在基准位置附近缓慢漂移（两个不成整数比的周期，约两三分钟一圈）
   sunNdc.set(
     sunBase.x + params.sunDrift * Math.sin(time * 0.043),
@@ -819,8 +830,11 @@ function render() {
     brickUniforms.uGeo.value = THREE.MathUtils.degToRad(params.geoDeg);
     brickUniforms.uLum.value = params.lumGain;
   }
-  brickUniforms.uTime.value = time;
-  dustUniforms.uTime.value = time;
+  const tw = time % TIME_WRAP;
+  brickUniforms.uTime.value = tw;
+  dustUniforms.uTime.value = tw;
+  shared.uRayPh.value.set(time * 0.021, time * 0.034);
+  shared.uDrift.value.set(time * 0.012, -time * 0.007);
   dustUniforms.uDust.value = params.dust;
   if (gridMesh) {
     gridMesh.visible = analysisVisible() && brickUniforms.uDebug.value === 0;
@@ -828,7 +842,7 @@ function render() {
   }
   if (dustMesh) dustMesh.visible = params.dust > 0 && brickUniforms.uDebug.value === 0;
   const mu = mixPass.uniforms;
-  mu.uTime.value = time;
+  mu.uTime.value = tw;
   // 调试着色（数像素用）时不加颗粒和暗角
   const plain = brickUniforms.uDebug.value !== 0;
   mu.uFilm.value = plain ? 0 : params.film;
@@ -862,11 +876,11 @@ const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 
 
 function startFlatten() {
   if (flatten.active) return;
-  Object.assign(flatten, { active: true, t0: performance.now() / 1000, arch: params.archDeg, chaos: params.chaos });
+  Object.assign(flatten, { active: true, t0: clockNow(), arch: params.archDeg, chaos: params.chaos });
 }
 function stepFlatten() {
   if (!flatten.active) return;
-  const t = performance.now() / 1000 - flatten.t0;
+  const t = clockNow() - flatten.t0;
   let k: number; // 1 = 原值，0 = 铺平
   if (t < FLAT_DOWN) k = 1 - ease(t / FLAT_DOWN);
   else if (t < FLAT_DOWN + FLAT_HOLD) k = 0;
@@ -879,13 +893,39 @@ function stepFlatten() {
   params.chaos = flatten.chaos * k;
   windFade = k;
 }
-renderer.setAnimationLoop(() => {
-  const now = performance.now() / 1000;
+// ---------- 自动演示铺平：每隔几分钟来一次 ----------
+
+const demo = { on: true, min: 240, max: 360, next: 0 };
+function stepDemo(now: number) {
+  if (!demo.on) { demo.next = 0; return; }
+  if (!demo.next) demo.next = now + rr(demo.min, demo.max);
+  if (now < demo.next || flatten.active) return;
+  startFlatten();
+  demo.next = now + rr(demo.min, demo.max);
+}
+
+function frame() {
+  const now = clockNow();
+  stepDemo(now);
   stepFlatten();
   stepWind(now);
   stepStir(now);
   stepAnalysis(now);
   render();
+}
+renderer.setAnimationLoop(frame);
+
+// 页面不可见时停掉渲染，场景时钟也停住
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    hiddenAt = performance.now();
+    renderer.setAnimationLoop(null);
+  } else {
+    if (hiddenAt) pausedMs += performance.now() - hiddenAt;
+    hiddenAt = 0;
+    renderer.setAnimationLoop(frame);
+  }
 });
 
 const sunCtl = {
@@ -898,6 +938,13 @@ const sunCtl = {
 const DEBUG = import.meta.env.DEV || query.has('debug');
 const gui = new GUI({ title: '调试' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
+{
+  const f = gui.addFolder('自动演示铺平');
+  f.add(demo, 'on').name('自动演示');
+  f.add(demo, 'min', 30, 900, 10).name('间隔：最短 (秒)');
+  f.add(demo, 'max', 30, 900, 10).name('间隔：最长 (秒)');
+  f.add({ left: () => console.info(`下一次铺平还有 ${(demo.next - clockNow()).toFixed(0)} 秒`) }, 'left').name('看看下一次还有多久');
+}
 {
   const f = gui.addFolder('解析层');
   f.add(ANALYSIS, 'on').name('解析层');
@@ -1136,7 +1183,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, demo, clockNow,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });

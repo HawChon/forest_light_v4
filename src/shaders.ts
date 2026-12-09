@@ -300,6 +300,7 @@ uniform float uClump;   // 另一套亮团的强度
 uniform float uSide;    // 砖的边长
 uniform float uShade;   // 上层叶影的明暗幅度
 uniform float uTime;
+uniform vec2 uDrift;    // 叶影漂移
 uniform float uDebug;   // 1：只标出“极薄”的像素；2：标出全部砖块像素
 uniform vec3 uC5;       // “极薄”
 uniform float uBleed;   // 枝梢渗染的浓度
@@ -357,7 +358,7 @@ float triLayer(vec2 p, float s, float seed, float angle) {
 float canopyShade() {
   // 砖内用未倾斜时的平面坐标，加上这块砖的整块偏移：
   // 拱度变化时图案在每块砖上整体滑动，不变形
-  vec2 drift = uTime * vec2(0.012, -0.007);
+  vec2 drift = uDrift;   // 时间 × (0.012, -0.007)，由 JS 用双精度算好
   vec2 p1 = vPlane + vShadeOff.xy + drift;
   vec2 p2 = vPlane + vShadeOff.zw - drift * 0.6;
   // 角度取小而互不相同、和 30°/60° 无关的值；最大一套不超过砖的 2 倍
@@ -521,9 +522,10 @@ float rayNoise(float x) {
   return mix(rayHash(i), rayHash(i + 1.0), f);
 }
 // d：从太阳指向该点的屏幕向量（已按宽高比校正）
-float rayPattern(vec2 d, float time) {
+// ph：两层光芒各自转了多少，由 JS 用双精度算好（时间 × 0.021、× 0.034），不随时间回绕跳变
+float rayPattern(vec2 d, vec2 ph) {
   float a = atan(d.y, d.x);
-  float n = 0.6 * rayNoise(a * 7.0 + time * 0.021) + 0.4 * rayNoise(a * 17.0 - time * 0.034 + 9.0);
+  float n = 0.6 * rayNoise(a * 7.0 + ph.x) + 0.4 * rayNoise(a * 17.0 - ph.y + 9.0);
   return smoothstep(0.38, 0.78, n);
 }
 `;
@@ -535,7 +537,8 @@ uniform float uStrength;
 uniform vec3 uTint;
 uniform vec2 uSun;        // 太阳的屏幕位置 (NDC)
 uniform float uAspect;
-uniform float uTime;
+uniform float uTime;      // 按回绕周期取余，只给胶片颗粒用
+uniform vec2 uRayPh;
 uniform float uRays;      // 光芒强度
 uniform float uFilm;      // 胶片颗粒
 uniform float uVignette;  // 暗角
@@ -575,7 +578,7 @@ void main() {
     }
     float shaft = acc / tot;
     float fall = exp(-length(dSun) * 0.75);
-    float beams = 0.25 + 0.75 * rayPattern(dSun, uTime);
+    float beams = 0.25 + 0.75 * rayPattern(dSun, uRayPh);
     col += uTint * uRays * shaft * beams * fall * (0.35 + 0.65 * room);
   }
 
@@ -598,7 +601,9 @@ void main() {
 export const dustVert = /* glsl */ `
 attribute vec4 aSeed;
 attribute vec3 aStart;    // 脱落处的面内坐标；种类（0 = 平时就有的，1～GUST_SLOTS = 第几个风槽抖下来的）
-uniform float uTime, uY0, uAspect;
+uniform float uTime, uY0, uAspect;   // uTime 按 uWrap 回绕
+uniform float uWrap;
+uniform vec2 uRayPh;
 uniform vec4 uGust[${GUST_SLOTS}];    // 同砖：已经吹了多久（负数 = 空槽）、强度、风向
 uniform float uWindAmt;   // 风的整体大小
 uniform vec2 uSun;
@@ -609,9 +614,11 @@ void main() {
   float ph, cyc;
   if (aStart.z < 0.5) {
     float period = 15.0 + 16.0 * aSeed.x;
+    float k = floor(uWrap / period + 0.5);
+    period = uWrap / k;   // 取能整除回绕周期的值，回绕时不跳
     float life = uTime / period + aSeed.y;
     ph = fract(life);
-    cyc = floor(life);
+    cyc = mod(floor(life), k);   // 第几轮也跟着回绕，落点偏移不会在回绕时换掉
   } else {
     // 风抖下来的：起风后 0.3～3.8 秒之间陆续脱落（约 1.5 秒时数量翻倍），每片只活 5～9 秒，
     // 所以风止后三四秒就落完了。风小的时候只抖下来一部分。
@@ -631,7 +638,9 @@ void main() {
 
   // 绕一根固定的斜轴慢转
   vec3 k = normalize(vec3(aSeed.x - 0.5, 0.35, aSeed.w - 0.5));
-  float ang = uTime * (0.35 + 0.9 * aSeed.y) + aSeed.z * 6.28;
+  float spin = 0.35 + 0.9 * aSeed.y;
+  spin = 6.2831853 * floor(spin * uWrap / 6.2831853 + 0.5) / uWrap;   // 回绕周期内正好转整数圈
+  float ang = uTime * spin + aSeed.z * 6.28;
   float size = 0.28 + 0.3 * aSeed.w;
   vec3 v = position * size;
   v = v * cos(ang) + cross(k, v) * sin(ang) + k * dot(k, v) * (1.0 - cos(ang));
@@ -642,7 +651,7 @@ void main() {
   vec4 cc = projectionMatrix * viewMatrix * vec4(center, 1.0);
   vec2 d = (cc.xy / cc.w - uSun) * vec2(uAspect, 1.0);
   // 离太阳近、又正好在一道光里的最亮；片子转到侧对镜头时暗下去
-  vGlow = exp(-dot(d, d) / 2.2) * (0.3 + 0.7 * rayPattern(d, uTime)) * (0.45 + 0.55 * abs(n.y));
+  vGlow = exp(-dot(d, d) / 2.2) * (0.3 + 0.7 * rayPattern(d, uRayPh)) * (0.45 + 0.55 * abs(n.y));
   vAlpha = smoothstep(0.0, 0.07, ph) * (1.0 - smoothstep(0.65, 1.0, ph));
 }
 `;
