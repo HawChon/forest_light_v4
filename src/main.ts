@@ -203,7 +203,20 @@ const brickUniforms = {
   uLumRand: { value: 0.6 },
   uSlide: { value: 0.01 },
   uDirGain: { value: 0.08 },
+  uAnalysis: { value: 0 },
+  uKappaEdge: { value: 1 },
 };
+
+// 解析层：开关带渐入渐出
+let gridMesh: THREE.LineSegments | null = null;
+const ANALYSIS = { on: false, fadeIn: 0.8, fadeOut: 0.6, gridAlpha: 0.32 };
+let analysisLast = performance.now() / 1000;
+function stepAnalysis(now: number) {
+  const dt = Math.min(0.1, now - analysisLast);
+  analysisLast = now;
+  const u = brickUniforms.uAnalysis;
+  u.value = ANALYSIS.on ? Math.min(1, u.value + dt / ANALYSIS.fadeIn) : Math.max(0, u.value - dt / ANALYSIS.fadeOut);
+}
 
 {
   const t = layout.thickTex;
@@ -224,8 +237,11 @@ const brickUniforms = {
       3,
     ),
   );
-  geo.setAttribute('aCell', new THREE.InstancedBufferAttribute(layout.cell, 4));
-  geo.setAttribute('aSurf', new THREE.InstancedBufferAttribute(layout.surf, 3));
+  geo.setAttribute('aBary', new THREE.BufferAttribute(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), 3));
+  const aCell = new THREE.InstancedBufferAttribute(layout.cell, 4);
+  const aSurf = new THREE.InstancedBufferAttribute(layout.surf, 3);
+  geo.setAttribute('aCell', aCell);
+  geo.setAttribute('aSurf', aSurf);
   geo.setAttribute('aRand', new THREE.InstancedBufferAttribute(layout.rand, 4));
   geo.setAttribute('aJit', new THREE.InstancedBufferAttribute(layout.jitter, 2));
   geo.setAttribute('aSoft', new THREE.InstancedBufferAttribute(layout.soft, 2));
@@ -238,6 +254,31 @@ const brickUniforms = {
   const bricks = new THREE.InstancedMesh(geo, mat, layout.count);
   bricks.frustumCulled = false;
   scene.add(bricks);
+
+  // 解析层的格子线：同一个三角形的三条边，和砖共用实例属性
+  const p = geo.getAttribute('position').array as Float32Array;
+  const e = [0, 1, 1, 2, 2, 0].flatMap((k) => [p[k * 3], p[k * 3 + 1], p[k * 3 + 2]]);
+  const gGeo = new THREE.InstancedBufferGeometry();
+  gGeo.setAttribute('position', new THREE.Float32BufferAttribute(e, 3));
+  gGeo.setAttribute('aCell', aCell);
+  gGeo.setAttribute('aSurf', aSurf);
+  gGeo.instanceCount = layout.count;
+  gridMesh = new THREE.LineSegments(
+    gGeo,
+    new THREE.ShaderMaterial({
+      vertexShader: S.gridVert,
+      fragmentShader: S.gridFrag,
+      // 抬高、下坠、渐变全部和砖共用同一组 uniform 对象
+      uniforms: { ...brickUniforms, uGridAlpha: { value: ANALYSIS.gridAlpha } },
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  gridMesh.frustumCulled = false;
+  gridMesh.renderOrder = 5;   // 在砖之上、枝条剪影之下
+  gridMesh.visible = false;
+  scene.add(gridMesh);
 }
 
 // ---------- 枝条剪影 ----------
@@ -716,6 +757,10 @@ function render() {
   brickUniforms.uTime.value = time;
   dustUniforms.uTime.value = time;
   dustUniforms.uDust.value = params.dust;
+  if (gridMesh) {
+    gridMesh.visible = brickUniforms.uAnalysis.value > 0 && brickUniforms.uDebug.value === 0;
+    (gridMesh.material as THREE.ShaderMaterial).uniforms.uGridAlpha.value = ANALYSIS.gridAlpha;
+  }
   if (dustMesh) dustMesh.visible = params.dust > 0 && brickUniforms.uDebug.value === 0;
   const mu = mixPass.uniforms;
   mu.uTime.value = time;
@@ -774,6 +819,7 @@ renderer.setAnimationLoop(() => {
   stepFlatten();
   stepWind(now);
   stepStir(now);
+  stepAnalysis(now);
   render();
 });
 
@@ -787,6 +833,14 @@ const sunCtl = {
 const DEBUG = import.meta.env.DEV || query.has('debug');
 const gui = new GUI({ title: '调试' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
+{
+  const f = gui.addFolder('解析层');
+  f.add(ANALYSIS, 'on').name('解析层');
+  f.add(ANALYSIS, 'gridAlpha', 0, 1, 0.01).name('格子线浓度');
+  f.add(brickUniforms.uKappaEdge, 'value', 0, 1, 0.01).name('按 κ 描边');
+  f.add(ANALYSIS, 'fadeIn', 0.1, 3, 0.05).name('渐入（秒）');
+  f.add(ANALYSIS, 'fadeOut', 0.1, 3, 0.05).name('渐出（秒）');
+}
 {
   const f = gui.addFolder('鼠标划过起风');
   f.add(STIR, 'gain', 0, 2, 0.01).name('强度');
@@ -1017,7 +1071,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });

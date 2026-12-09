@@ -83,6 +83,7 @@ attribute vec3 aSurf;   // h, dh/dx, dh/dz
 attribute vec4 aRand;   // 随机倾斜 x, z；厚度；备用
 attribute vec2 aJit;    // 明度抖动、色相抖动
 attribute vec2 aSoft;   // 柔度 0..1；枝梢程度 0..1
+attribute vec3 aBary;   // 三角形的重心坐标（解析层描边用）
 
 uniform float uArch;    // a = tan(alpha_max)
 uniform float uChaos;   // c_rand
@@ -133,9 +134,12 @@ varying vec4 vShadeOff;   // 两层叶影各自的整块偏移（每块砖一个
 varying vec2 vCenter;     // 砖心的面内坐标
 varying vec2 vDirSoft;    // 带方向的明暗、柔度
 varying float vWindLum;   // 风带来的明暗
+varying vec3 vBary;
+varying float vKappa;     // 砖在视线下的宽度比 |κ|
 
 void main() {
   vCenter = aCell.xy;
+  vBary = aBary;
   // 倾斜向量 t = 曲面 + 随机（风在 M2 加在这里）
   // 乱度随坡度变化：平坦处几乎不动（0.2），陡坡上把倾斜方向散开。
   // 那 0.2 的底数随拱度一起归零：哪怕不到 1° 的随机倾斜，斜着看也会露出发丝缝。
@@ -213,6 +217,11 @@ void main() {
   vec3 center = vec3(aCell.x, uY0 + uArch * aSurf.x - droop, aCell.y);
   vec3 world = center + v + vec3(0.0, aCell.w, 0.0);
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
+  {
+    // κ = (nᵢ·e)/(n·e)，e 从镜头指向砖心，n = (0,1,0)
+    vec3 e = normalize(center - cameraPosition);
+    vKappa = abs(dot(ni, e) / max(abs(e.y), 1e-3));
+  }
 
   // ---- 取色：一块砖一个颜色，全部由实例属性决定 ----
   float tilt = 1.0 - ni.y;                       // 1 - cos(alpha)，正好是缝宽占比
@@ -256,6 +265,10 @@ uniform vec4 uThickRect;                // minX, minZ, 1/宽, 1/高
 uniform vec3 uC0, uC1, uC2, uC3, uC4;   // 最暗 → 透亮
 uniform vec3 uWarm;
 uniform float uJitGain;
+uniform float uAnalysis;  // 解析层（0..1，带渐变）
+uniform float uKappaEdge; // 按 κ 描边的强度
+varying vec3 vBary;
+varying float vKappa;
 varying vec4 vBrick;    // 单砖的：薄度、其余各项之和、倾角提亮、朝阳
 varying vec3 vJit;      // 明度抖动、色相抖动、枝条阴影
 varying vec2 vPlane;
@@ -385,6 +398,15 @@ void main() {
   vec2 px = floor(gl_FragCoord.xy);
   float g = 0.6 * hash(px) + 0.4 * hash(floor(px * 0.5) + 71.0);
   col *= 1.0 + uGrain * (g - 0.5);
+
+  // 解析层：按 κ 给砖描边。侧对视线（κ → 0）的砖描得最亮最暖，正对的只留一条淡边
+  if (uAnalysis > 0.0) {
+    vec3 b = vBary / max(fwidth(vBary), vec3(1e-5));
+    float edge = 1.0 - smoothstep(0.6, 1.6, min(b.x, min(b.y, b.z)));
+    float side = 1.0 - smoothstep(0.15, 0.85, vKappa);
+    vec3 ec = mix(vec3(0.93, 0.96, 0.86), vec3(1.0, 0.55, 0.22), side);
+    col = mix(col, ec, uAnalysis * uKappaEdge * edge * mix(0.25, 1.0, side));
+  }
 
   gl_FragColor = vec4(col * (1.0 - uMask), 1.0);
   if (uDebug > 2.5) gl_FragColor = vec4(vec3(vDirSoft.y), 1.0);
@@ -624,5 +646,32 @@ varying vec2 vUv;
 void main() {
   vUv = uv;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+// 解析层：每块砖原本所在的平面格子（三角形的三条边），抬到砖心的高度，不转动。
+// 和砖吃同一个抬高和下坠，所以格子和砖心始终对齐；砖和格子之间的差就是缝。
+export const gridVert = /* glsl */ `
+attribute vec4 aCell;
+attribute vec3 aSurf;
+uniform float uArch;
+uniform float uY0;
+uniform float uDroopBricks;
+${windChunk}
+void main() {
+  float droop = uDroopBricks > 0.5 ? uDroopA.x * droopAmt() * droopShape(aCell.xy) : 0.0;
+  vec3 center = vec3(aCell.x, uY0 + uArch * aSurf.x - droop, aCell.y);
+  vec3 v = vec3(position.x, 0.0, position.z) * aCell.z;
+  gl_Position = projectionMatrix * viewMatrix * vec4(center + v, 1.0);
+}
+`;
+
+export const gridFrag = /* glsl */ `
+uniform float uMask;
+uniform float uAnalysis;
+uniform float uGridAlpha;
+void main() {
+  if (uMask > 0.5) discard;   // 不进辉光源
+  gl_FragColor = vec4(0.95, 0.97, 0.9, uAnalysis * uGridAlpha);
 }
 `;
