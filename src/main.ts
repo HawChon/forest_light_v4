@@ -29,7 +29,9 @@ const PALETTE = {
   brick: ['#4A6A33', '#68893F', '#8CAD52', '#AFC865', '#D3E08A'],
   warm: '#D3E08A',
   thinnest: '#EEF2C2', // “极薄”：只给叶影亮处且有明显倾角的砖
-  branch: '#16261C',
+  branch: '#30422C',
+  /** 枝梢往砖里渗的墨色（× 1.6），沿用原来枝条的颜色，不跟着枝条换 */
+  branchBleed: '#16261C',
   glowTint: '#FFF1C4',
 };
 
@@ -189,7 +191,7 @@ const brickUniforms = {
   uThickLo: { value: 0.28 },
   uThickHi: { value: 1.0 },
   uThickContrast: { value: 0.25 },
-  uBranchCol: { value: rgb(PALETTE.branch) },
+  uBranchCol: { value: rgb(PALETTE.branchBleed) },
   uJitGain: { value: 0.15 },
   uGust: { value: Array.from({ length: GUST_SLOTS }, () => new THREE.Vector4(-1, 0, 1, 0)) },
   uGustS: { value: Array.from({ length: GUST_SLOTS }, () => new THREE.Vector2(0, 1)) },
