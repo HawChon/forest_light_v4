@@ -329,6 +329,9 @@ const branchUniforms = {
   uMottleW: { value: new THREE.Vector2(0.02, 0.06) },
   uMottleCut: { value: new THREE.Vector3(0.36, 0.6, 0.7) },
   uMottleWarp: { value: 0.7 },
+  uFacet: { value: 1 },
+  uFacetScale: { value: 1 },
+  uFacetLine: { value: 0.45 },
   // 下坠和砖共用同一组 uniform 对象
   uGust: brickUniforms.uGust,
   uGustS: brickUniforms.uGustS,
@@ -1115,6 +1118,9 @@ gui.add(branchUniforms.uTipFade, 'value', 0, 1, 0.01).name('枝梢化开');
   f.add(u.uMottleCut.value, 'x', 0, 1, 0.01).name('深色块：阈值（越大越多）');
   f.add(u.uMottleCut.value, 'y', 0, 1, 0.01).name('亮斑外圈：阈值（越小越多）');
   f.add(u.uMottleCut.value, 'z', 0, 1, 0.01).name('亮斑内圈：阈值');
+  f.add(u.uFacet, 'value', 0, 1, 0.01).name('三角切面');
+  f.add(u.uFacetScale, 'value', { 同砖: 1, 半砖: 0.5 }).name('切面大小');
+  f.add(u.uFacetLine, 'value', 0, 1, 0.01).name('切面描边');
 }
 gui.add(brickUniforms.uBleed, 'value', 0, 1, 0.01).name('枝梢渗染');
 if (!DEBUG) gui.destroy();

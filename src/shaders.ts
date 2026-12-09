@@ -464,6 +464,9 @@ uniform float uMottleScale;     // 斑块大小（米）
 uniform vec2 uMottleW;    // 半宽从多少（米）开始有斑驳、到多少给满
 uniform vec3 uMottleCut;  // 深、亮外圈、亮内圈 的阈值
 uniform float uMottleWarp; // 斑块边缘扭曲程度
+uniform float uFacet;     // 三角切面强度（0 = 不叠）
+uniform float uFacetScale; // 切面格子 = 砖边长 × 这个（1 或 1/2，都和树冠的格子对齐）
+uniform float uFacetLine; // 切面描边的浓度
 varying float vWidth;
 uniform float uMask;
 uniform float uSide;
@@ -515,6 +518,32 @@ void main() {
   mot = mix(mot, uLightA, hardStep(uMottleCut.y, m));
   mot = mix(mot, uLightB, hardStep(uMottleCut.z, m));
   float k = uMottle * smoothstep(uMottleW.x, uMottleW.y, vWidth) * (1.0 - smoothstep(0.0, 0.6, vFade));
+
+  // 三角切面：和砖块同一套三角格子（顶点在 ((i + j/2)·s, j·s·√3/2)）。
+  // 只在偏亮的地方出现：每个三角形按自己重心处的斑驳值整块取色，亮斑的边缘就被三角形“啃”成折线；
+  // 再加一圈很淡的描边，透出和树冠一致的拼贴折面。深色块保持不规则的原样。
+  if (uFacet > 0.0) {
+    float s = uSide * uFacetScale;
+    float tv = vPos.y / (s * 0.8660254);
+    float tu = vPos.x / s - 0.5 * tv;
+    vec2 c = floor(vec2(tu, tv)), fr = vec2(tu, tv) - c;
+    float up = step(1.0, fr.x + fr.y);
+    vec2 g = c + mix(vec2(1.0 / 3.0), vec2(2.0 / 3.0), up);          // 重心（格子坐标）
+    vec2 gc = vec2((g.x + 0.5 * g.y) * s, g.y * s * 0.8660254);       // 重心（米）
+    float mc = mottleField(gc);
+    vec3 facet = mix(uDeep, uColor, step(uMottleCut.x, mc));
+    facet = mix(facet, uLightA, step(uMottleCut.y, mc));
+    facet = mix(facet, uLightB, step(uMottleCut.z, mc));
+    // 每个面再有一点自己的明暗，像折面朝向不同
+    facet *= 1.0 + 0.10 * (hash(c * 1.37 + up * 4.1 + 2.3) - 0.5);
+    // 偏亮的地方才显现：按像素和按重心的斑驳值都要过“亮斑外圈”附近
+    float lit = smoothstep(uMottleCut.y - 0.1, uMottleCut.y, max(m, mc));
+    // 描边：到三条边的最近距离（格子坐标）换成像素
+    float e = min(min(fr.x, fr.y), abs(1.0 - fr.x - fr.y));
+    float line = 1.0 - smoothstep(0.5, 1.5, e / max(fwidth(tu) + fwidth(tv), 1e-5));
+    vec3 fcol = mix(facet, uLightB * 1.12, uFacetLine * line);
+    mot = mix(mot, fcol, uFacet * lit);
+  }
   vec3 col = mix(uColor, mot, k);
 
   gl_FragColor = vec4(col * (1.0 - uMask), a);
