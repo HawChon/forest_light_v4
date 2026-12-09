@@ -77,6 +77,23 @@ float droopAt(vec2 p) {
 }
 `;
 
+// 解析层的显示范围：调试面板里的全局开关，加上鼠标拖出的两个框（新框渐入时旧框渐出）。
+// 按砖心在屏幕上的位置判断，一块砖要么整块显示、要么整块不显示。
+export const boxChunk = /* glsl */ `
+uniform float uAnalysis;  // 全局开关（0..1，带渐变）
+uniform vec4 uBox[2];     // 框的 NDC 范围：minX, minY, maxX, maxY
+uniform vec2 uBoxA;       // 两个框各自的强度（0..1，带渐变）
+float analysisAt(vec2 ndc) {
+  float a = uAnalysis;
+  for (int i = 0; i < 2; i++) {
+    vec4 b = uBox[i];
+    float w = i == 0 ? uBoxA.x : uBoxA.y;
+    if (all(greaterThanEqual(ndc, b.xy)) && all(lessThanEqual(ndc, b.zw))) a = max(a, w);
+  }
+  return a;
+}
+`;
+
 export const brickVert = /* glsl */ `
 attribute vec4 aCell;   // x, z, 朝向, 法向微偏移
 attribute vec3 aSurf;   // h, dh/dx, dh/dz
@@ -136,6 +153,8 @@ varying vec2 vDirSoft;    // 带方向的明暗、柔度
 varying float vWindLum;   // 风带来的明暗
 varying vec3 vBary;
 varying float vKappa;     // 砖在视线下的宽度比 |κ|
+varying float vAnalysis;  // 这块砖的解析层强度：全局开关和框选取大
+${boxChunk}
 
 void main() {
   vCenter = aCell.xy;
@@ -226,6 +245,7 @@ void main() {
   // ---- 取色：一块砖一个颜色，全部由实例属性决定 ----
   float tilt = 1.0 - ni.y;                       // 1 - cos(alpha)，正好是缝宽占比
   vec4 cc = projectionMatrix * viewMatrix * vec4(center, 1.0);
+  vAnalysis = analysisAt(cc.xy / cc.w);
   vec2 dv = (cc.xy / cc.w - uSun) * vec2(uAspect, 1.0);
   float sun = exp(-dot(dv, dv) / 3.2);           // 横跨全画面的宽缓过渡
 
@@ -265,8 +285,8 @@ uniform vec4 uThickRect;                // minX, minZ, 1/宽, 1/高
 uniform vec3 uC0, uC1, uC2, uC3, uC4;   // 最暗 → 透亮
 uniform vec3 uWarm;
 uniform float uJitGain;
-uniform float uAnalysis;  // 解析层（0..1，带渐变）
 uniform float uKappaEdge; // 按 κ 描边的强度
+varying float vAnalysis;
 varying vec3 vBary;
 varying float vKappa;
 varying vec4 vBrick;    // 单砖的：薄度、其余各项之和、倾角提亮、朝阳
@@ -400,12 +420,12 @@ void main() {
   col *= 1.0 + uGrain * (g - 0.5);
 
   // 解析层：按 κ 给砖描边。侧对视线（κ → 0）的砖描得最亮最暖，正对的只留一条淡边
-  if (uAnalysis > 0.0) {
+  if (vAnalysis > 0.0) {
     vec3 b = vBary / max(fwidth(vBary), vec3(1e-5));
     float edge = 1.0 - smoothstep(0.6, 1.6, min(b.x, min(b.y, b.z)));
     float side = 1.0 - smoothstep(0.15, 0.85, vKappa);
     vec3 ec = mix(vec3(0.93, 0.96, 0.86), vec3(1.0, 0.55, 0.22), side);
-    col = mix(col, ec, uAnalysis * uKappaEdge * edge * mix(0.25, 1.0, side));
+    col = mix(col, ec, vAnalysis * uKappaEdge * edge * mix(0.25, 1.0, side));
   }
 
   gl_FragColor = vec4(col * (1.0 - uMask), 1.0);
@@ -658,20 +678,24 @@ uniform float uArch;
 uniform float uY0;
 uniform float uDroopBricks;
 ${windChunk}
+${boxChunk}
+varying float vAnalysis;
 void main() {
   float droop = uDroopBricks > 0.5 ? uDroopA.x * droopAmt() * droopShape(aCell.xy) : 0.0;
   vec3 center = vec3(aCell.x, uY0 + uArch * aSurf.x - droop, aCell.y);
   vec3 v = vec3(position.x, 0.0, position.z) * aCell.z;
   gl_Position = projectionMatrix * viewMatrix * vec4(center + v, 1.0);
+  vec4 cc = projectionMatrix * viewMatrix * vec4(center, 1.0);
+  vAnalysis = analysisAt(cc.xy / cc.w);
 }
 `;
 
 export const gridFrag = /* glsl */ `
 uniform float uMask;
-uniform float uAnalysis;
 uniform float uGridAlpha;
+varying float vAnalysis;
 void main() {
-  if (uMask > 0.5) discard;   // 不进辉光源
-  gl_FragColor = vec4(0.95, 0.97, 0.9, uAnalysis * uGridAlpha);
+  if (uMask > 0.5 || vAnalysis <= 0.0) discard;   // 不进辉光源
+  gl_FragColor = vec4(0.95, 0.97, 0.9, vAnalysis * uGridAlpha);
 }
 `;

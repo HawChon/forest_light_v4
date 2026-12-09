@@ -205,18 +205,34 @@ const brickUniforms = {
   uDirGain: { value: 0.08 },
   uAnalysis: { value: 0 },
   uKappaEdge: { value: 1 },
+  uBox: { value: [new THREE.Vector4(), new THREE.Vector4()] },
+  uBoxA: { value: new THREE.Vector2() },
 };
 
 // 解析层：开关带渐入渐出
 let gridMesh: THREE.LineSegments | null = null;
 const ANALYSIS = { on: false, fadeIn: 0.8, fadeOut: 0.6, gridAlpha: 0.32 };
 let analysisLast = performance.now() / 1000;
+/** 鼠标框出的两个范围（NDC）。新框渐入时旧框渐出；点一下全部渐出 */
+const boxes = [
+  { rect: new THREE.Vector4(), a: 0, on: false },
+  { rect: new THREE.Vector4(), a: 0, on: false },
+];
+let boxCur = 0;
+const fadeTo = (v: number, on: boolean, dt: number) =>
+  on ? Math.min(1, v + dt / ANALYSIS.fadeIn) : Math.max(0, v - dt / ANALYSIS.fadeOut);
 function stepAnalysis(now: number) {
   const dt = Math.min(0.1, now - analysisLast);
   analysisLast = now;
   const u = brickUniforms.uAnalysis;
-  u.value = ANALYSIS.on ? Math.min(1, u.value + dt / ANALYSIS.fadeIn) : Math.max(0, u.value - dt / ANALYSIS.fadeOut);
+  u.value = fadeTo(u.value, ANALYSIS.on, dt);
+  boxes.forEach((b, i) => {
+    b.a = fadeTo(b.a, b.on, dt);
+    brickUniforms.uBox.value[i].copy(b.rect);
+  });
+  brickUniforms.uBoxA.value.set(boxes[0].a, boxes[1].a);
 }
+const analysisVisible = () => brickUniforms.uAnalysis.value > 0 || boxes.some((b) => b.a > 0);
 
 {
   const t = layout.thickTex;
@@ -587,7 +603,7 @@ window.addEventListener('pointermove', (e) => {
   if (d < STIR.spacing) return;
   const speed = d / Math.max(now - last.t, 1e-3);
   stirLast = { x: _hit.x, z: _hit.z, t: now };
-  if (stirBlocked || !nearTip(_hit.x, _hit.z)) return;
+  if (stirBlocked || drag || !nearTip(_hit.x, _hit.z)) return;
   // 这一批用完了：等全部晃完再从头记
   if (stirNext >= stirs.length) {
     if (stirs.some(Boolean)) return;
@@ -596,6 +612,55 @@ window.addEventListener('pointermove', (e) => {
   const amp = STIR.gain * Math.min(speed / STIR.speedRef, 1.5);
   stirs[stirNext++] = { x: _hit.x, z: _hit.z, t0: now, amp, dx: dx / d, dz: dz / d };
 });
+
+// ---------- 框选解析层：按住左键拖出方框，框到的砖显示线框；点一下清除 ----------
+
+let drag: { x0: number; y0: number; moved: boolean } | null = null;
+const DRAG_MIN = 6; // 像素：小于这个算点击
+const boxEl = document.createElement('div');
+boxEl.style.cssText =
+  'position:fixed;pointer-events:none;display:none;border:1px solid rgba(255,253,240,0.8);' +
+  'background:rgba(255,253,240,0.06);box-sizing:border-box;';
+document.body.appendChild(boxEl);
+const toNdc = (x: number, y: number) => [(x / window.innerWidth) * 2 - 1, 1 - (y / window.innerHeight) * 2];
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  drag = { x0: e.clientX, y0: e.clientY, moved: false };
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const w = Math.abs(e.clientX - drag.x0), h = Math.abs(e.clientY - drag.y0);
+  if (!drag.moved && Math.max(w, h) < DRAG_MIN) return;
+  drag.moved = true;
+  Object.assign(boxEl.style, {
+    display: 'block',
+    left: `${Math.min(e.clientX, drag.x0)}px`,
+    top: `${Math.min(e.clientY, drag.y0)}px`,
+    width: `${w}px`,
+    height: `${h}px`,
+  });
+});
+function endDrag(e: PointerEvent) {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  boxEl.style.display = 'none';
+  if (e.type === 'pointercancel') return;
+  if (!d.moved) {
+    boxes.forEach((b) => (b.on = false)); // 点一下：清除
+    return;
+  }
+  const [ax, ay] = toNdc(d.x0, d.y0), [bx, by] = toNdc(e.clientX, e.clientY);
+  boxes[boxCur].on = false; // 旧框渐出
+  boxCur ^= 1;
+  const b = boxes[boxCur];
+  b.rect.set(Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by));
+  b.a = 0;
+  b.on = true;
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
 
 /** 铺平时风跟着归零 */
 let windFade = 1;
@@ -758,7 +823,7 @@ function render() {
   dustUniforms.uTime.value = time;
   dustUniforms.uDust.value = params.dust;
   if (gridMesh) {
-    gridMesh.visible = brickUniforms.uAnalysis.value > 0 && brickUniforms.uDebug.value === 0;
+    gridMesh.visible = analysisVisible() && brickUniforms.uDebug.value === 0;
     (gridMesh.material as THREE.ShaderMaterial).uniforms.uGridAlpha.value = ANALYSIS.gridAlpha;
   }
   if (dustMesh) dustMesh.visible = params.dust > 0 && brickUniforms.uDebug.value === 0;
@@ -1071,7 +1136,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
