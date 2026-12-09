@@ -32,6 +32,9 @@ const PALETTE = {
   branch: '#30422C',
   /** 枝梢往砖里渗的墨色（× 1.6），沿用原来枝条的颜色，不跟着枝条换 */
   branchBleed: '#16261C',
+  branchDeep: '#223120',
+  branchLightA: '#3E5636',
+  branchLightB: '#4B653E',
   glowTint: '#FFF1C4',
 };
 
@@ -318,6 +321,14 @@ const branchUniforms = {
   uColor: { value: rgb(PALETTE.branch) },
   uSide: { value: SIDE },
   uTipFade: { value: 1 },
+  uDeep: { value: rgb(PALETTE.branchDeep) },
+  uLightA: { value: rgb(PALETTE.branchLightA) },
+  uLightB: { value: rgb(PALETTE.branchLightB) },
+  uMottle: { value: 1 },
+  uMottleScale: { value: 0.13 },
+  uMottleW: { value: new THREE.Vector2(0.02, 0.06) },
+  uMottleCut: { value: new THREE.Vector3(0.36, 0.6, 0.7) },
+  uMottleWarp: { value: 0.7 },
   // 下坠和砖共用同一组 uniform 对象
   uGust: brickUniforms.uGust,
   uGustS: brickUniforms.uGustS,
@@ -337,10 +348,12 @@ const branchUniforms = {
 function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
   const pos: number[] = [];
   const fade: number[] = [];
+  const width: number[] = [];
   const idx: number[] = [];
-  const quad = (a: number[], b: number[], c: number[], d: number[], fa: number, fb: number) => {
+  const quad = (a: number[], b: number[], c: number[], d: number[], fa: number, fb: number, wa: number, wb: number) => {
     const k = pos.length / 3;
     fade.push(fa, fa, fb, fb);
+    width.push(wa, wa, wb, wb);
     pos.push(a[0], y, a[1], b[0], y, b[1], c[0], y, c[1], d[0], y, d[1]);
     idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
   };
@@ -353,7 +366,7 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
       quad(
         [a.x + nx * a.w, a.z + nz * a.w], [a.x - nx * a.w, a.z - nz * a.w],
         [b.x + nx * b.w, b.z + nz * b.w], [b.x - nx * b.w, b.z - nz * b.w],
-        a.f ?? 0, b.f ?? 0,
+        a.f ?? 0, b.f ?? 0, a.w, b.w,
       );
       if (i > 0) {
         // 折点：八边形，转一个和这一节有关的角度，免得各处的棱角一个样
@@ -361,6 +374,7 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
         const rot = Math.atan2(tz, tx) + Math.PI / 8;
         pos.push(a.x, y, a.z);
         for (let q = 0; q < 9; q++) fade.push(a.f ?? 0);
+        for (let q = 0; q < 9; q++) width.push(a.w);
         for (let q = 0; q < 8; q++) {
           const ang = rot + (q * Math.PI) / 4;
           pos.push(a.x + Math.cos(ang) * a.w, y, a.z + Math.sin(ang) * a.w);
@@ -372,6 +386,7 @@ function ribbonGeometry(branches: Polyline[], y: number): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('aFade', new THREE.Float32BufferAttribute(fade, 1));
+  geo.setAttribute('aWidth', new THREE.Float32BufferAttribute(width, 1));
   geo.setIndex(idx);
   return geo;
 }
@@ -1089,6 +1104,18 @@ gui.add(brickUniforms.uThickLo, 'value', 0, 0.6, 0.01).name('厚处色阶');
 gui.add(brickUniforms.uThickHi, 'value', 0.6, 1.1, 0.01).name('薄处色阶');
 gui.add(brickUniforms.uThickContrast, 'value', 0.05, 0.5, 0.01).name('厚度对比（越小越硬）');
 gui.add(branchUniforms.uTipFade, 'value', 0, 1, 0.01).name('枝梢化开');
+{
+  const f = gui.addFolder('枝条斑驳');
+  const u = branchUniforms;
+  f.add(u.uMottle, 'value', 0, 1, 0.01).name('斑驳强度');
+  f.add(u.uMottleScale, 'value', 0.03, 0.5, 0.005).name('斑块大小 (米)');
+  f.add(u.uMottleW.value, 'x', 0, 0.1, 0.002).name('半宽：从这里开始有');
+  f.add(u.uMottleW.value, 'y', 0, 0.2, 0.002).name('半宽：到这里给满');
+  f.add(u.uMottleWarp, 'value', 0, 3, 0.05).name('斑块边缘扭曲');
+  f.add(u.uMottleCut.value, 'x', 0, 1, 0.01).name('深色块：阈值（越大越多）');
+  f.add(u.uMottleCut.value, 'y', 0, 1, 0.01).name('亮斑外圈：阈值（越小越多）');
+  f.add(u.uMottleCut.value, 'z', 0, 1, 0.01).name('亮斑内圈：阈值');
+}
 gui.add(brickUniforms.uBleed, 'value', 0, 1, 0.01).name('枝梢渗染');
 if (!DEBUG) gui.destroy();
 
@@ -1225,6 +1252,26 @@ async function shot(name: string, archDeg: number, chaos: number, bloom: boolean
 }
 
 /** 柔度图：白 = 最软。 */
+/** 左：全画面缩一半；右：粗主干一带放大。看枝条用 */
+async function branchShot(name: string) {
+  const auto = windRhythm.auto;
+  windRhythm.auto = false;
+  gusts.fill(null);
+  stirs.fill(null);
+  const t0 = shotCtl.time;
+  shotCtl.time = 40;
+  const { canvas } = renderFrame(params.archDeg, params.chaos, true);
+  shotCtl.time = t0;
+  windRhythm.auto = auto;
+  const W = 800, H = 450, cx = 820, cy = 20, cw = 560, ch = 315, k = H / ch;
+  const o = new OffscreenCanvas(W + Math.round(cw * k), H);
+  const g = o.getContext('2d')!;
+  g.drawImage(canvas, 0, 0, SHOT_W, SHOT_H, 0, 0, W, H);
+  g.imageSmoothingEnabled = false;
+  g.drawImage(canvas, cx, cy, cw, ch, W, 0, cw * k, H);
+  await save(name, o);
+}
+
 async function softShot(name: string) {
   if (branchMesh) branchMesh.visible = false;
   const { canvas } = renderFrame(0, 0, false, 3);
@@ -1237,7 +1284,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, clockNow, WEATHER, applyTier,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, clockNow, WEATHER, applyTier, branchShot, branchUniforms,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });

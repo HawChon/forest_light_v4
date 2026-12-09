@@ -438,11 +438,14 @@ void main() {
 
 export const flatVert = /* glsl */ `
 attribute float aFade;
+attribute float aWidth;  // 这一处枝条的半宽（米）
 varying float vFade;
+varying float vWidth;
 varying vec2 vPos;
 ${windChunk}
 void main() {
   vFade = aFade;
+  vWidth = aWidth;
   vPos = position.xz;   // 渐隐的噪声按原坐标取，跟着枝条走
   // 和砖吃同一个下坠量
   vec3 p = position - vec3(0.0, droopAt(position.xz), 0.0);
@@ -453,7 +456,15 @@ void main() {
 // 枝条剪影。收尖的末梢往树冠里化开：不是均匀变淡，
 // 而是被噪声一块块啃掉（一层按小三角格子取值，一层连续）。
 export const flatFrag = /* glsl */ `
-uniform vec3 uColor;
+uniform vec3 uColor;      // 底色
+uniform vec3 uDeep;       // 最深暗部
+uniform vec3 uLightA, uLightB;  // 亮斑：外圈、内圈
+uniform float uMottle;    // 斑驳强度（0 = 平涂）
+uniform float uMottleScale;     // 斑块大小（米）
+uniform vec2 uMottleW;    // 半宽从多少（米）开始有斑驳、到多少给满
+uniform vec3 uMottleCut;  // 深、亮外圈、亮内圈 的阈值
+uniform float uMottleWarp; // 斑块边缘扭曲程度
+varying float vWidth;
 uniform float uMask;
 uniform float uSide;
 uniform float uTipFade;
@@ -479,12 +490,34 @@ float triHash(vec2 p, float s) {
   return hash(c * 0.731 + vec2(step(1.0, f.x + f.y) * 0.37 + 5.0, 8.55));
 }
 
+// 硬边：一个像素宽的过渡，只为抗锯齿
+float hardStep(float edge, float x) {
+  float w = max(fwidth(x), 1e-4);
+  return smoothstep(edge - w, edge + w, x);
+}
+// 斑驳的场：扭曲过的分形噪声。扭曲让斑块边缘不规则，像苔藓和水彩边
+float mottleField(vec2 p) {
+  vec2 q = p / uMottleScale;
+  vec2 warp = vec2(vnoise(q * 0.7 + vec2(3.1, 7.7)), vnoise(q * 0.7 + vec2(11.3, 1.9))) - 0.5;
+  q += uMottleWarp * warp;
+  return 0.62 * vnoise(q) + 0.26 * vnoise(q * 2.13 + 5.2) + 0.12 * vnoise(q * 4.7 + 9.4);
+}
+
 void main() {
   float n = 0.55 * triHash(vPos, uSide * 0.5) + 0.45 * vnoise(vPos / uSide * 3.1);
   float f = vFade * uTipFade;
   // f = 0 处完全不透；越往梢上，噪声低的地方先被啃掉，最后只剩零星几点
   float a = smoothstep(0.0, 0.22, n + 0.5 - 1.25 * f) * (1.0 - 0.35 * f);
-  gl_FragColor = vec4(uColor * (1.0 - uMask), a);
+
+  // 斑驳：粗主干和二级分枝上最明显，越细越淡，到枝梢回到干净的底色
+  float m = mottleField(vPos);
+  vec3 mot = mix(uDeep, uColor, hardStep(uMottleCut.x, m));
+  mot = mix(mot, uLightA, hardStep(uMottleCut.y, m));
+  mot = mix(mot, uLightB, hardStep(uMottleCut.z, m));
+  float k = uMottle * smoothstep(uMottleW.x, uMottleW.y, vWidth) * (1.0 - smoothstep(0.0, 0.6, vFade));
+  vec3 col = mix(uColor, mot, k);
+
+  gl_FragColor = vec4(col * (1.0 - uMask), a);
 }
 `;
 
