@@ -453,10 +453,14 @@ const DROOP_ROOT = (() => {
   return { x, z, far };
 })();
 // ---------- 鼠标划过起风 ----------
-// 指针在画面上划过时，沿途留下一串采样点（树冠面上的位置、方向、强度）。每块砖按离采样点的远近，
-// 用和阵风同一个摆动响应晃几下。全部在着色器里按位置和时间算，这里只记采样点
+// 指针划过枝条末端时，沿途留下一串采样点（树冠面上的位置、方向、强度）。每块砖按离采样点的远近，
+// 用和阵风同一个摆动响应晃几下。全部在着色器里按位置和时间算，这里只记采样点。
+// 采样点一批最多 STIR_SLOTS 个；一批用完后，要等这一批全部晃完才开始记下一批，不会把还在晃的硬切掉
 const STIR = {
-  gain: 0.5,      // 强度（相当于一阵多大的风；几个采样点会叠在一起）
+  gain: 0.2,      // 强度（相当于一阵多大的风；几个采样点会叠在一起）
+  tipLen: 0.35,   // 每根枝条最后多长算“末端”（米）
+  tipReach: 0.18, // 指针离末端多近才算划过（米）
+  tipOuter: 0.45, // 只认外侧的树梢：末端离主干入口至少多远（占最远距离）
   radius: 0.55,   // 影响范围（米，高斯半径）
   speedRef: 2.5,  // 在树冠面上划多快算满强度（米/秒）
   spread: 0.25,   // 离采样点越远越晚起振（秒/米），像一圈小涟漪
@@ -465,6 +469,33 @@ const STIR = {
 interface Stir { x: number; z: number; t0: number; amp: number; dx: number; dz: number }
 const stirs: (Stir | null)[] = Array(S.STIR_SLOTS).fill(null);
 let stirNext = 0;
+/** 外侧树梢那一段（线段列表；主干不算），只有划过这些地方才起风 */
+const TIP_SEGS: [number, number, number, number][] = [];
+function buildTipSegs() {
+  TIP_SEGS.length = 0;
+  layout.branches.forEach((b, bi) => {
+    if (layout.branchLevels[bi] === 0) return;
+    const e = b[b.length - 1];
+    if (Math.hypot(e.x - DROOP_ROOT.x, e.z - DROOP_ROOT.z) / DROOP_ROOT.far < STIR.tipOuter) return;
+    let left = STIR.tipLen;
+    for (let i = b.length - 1; i > 0 && left > 0; i--) {
+      const p = b[i], q = b[i - 1];
+      TIP_SEGS.push([p.x, p.z, q.x, q.z]);
+      left -= Math.hypot(p.x - q.x, p.z - q.z);
+    }
+  });
+}
+buildTipSegs();
+function nearTip(x: number, z: number) {
+  const r2 = STIR.tipReach * STIR.tipReach;
+  for (const [ax, az, bx, bz] of TIP_SEGS) {
+    const ex = bx - ax, ez = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez || 1)));
+    const dx = x - ax - t * ex, dz = z - az - t * ez;
+    if (dx * dx + dz * dz < r2) return true;
+  }
+  return false;
+}
 let stirLast: { x: number; z: number; t: number } | null = null;
 const _ray = new THREE.Raycaster();
 const _plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -CANOPY_Y);
@@ -479,10 +510,15 @@ window.addEventListener('pointermove', (e) => {
   const dx = _hit.x - last.x, dz = _hit.z - last.z, d = Math.hypot(dx, dz);
   if (d < STIR.spacing) return;
   const speed = d / Math.max(now - last.t, 1e-3);
-  const amp = STIR.gain * Math.min(speed / STIR.speedRef, 1.5);
-  stirs[stirNext] = { x: _hit.x, z: _hit.z, t0: now, amp, dx: dx / d, dz: dz / d };
-  stirNext = (stirNext + 1) % stirs.length;
   stirLast = { x: _hit.x, z: _hit.z, t: now };
+  if (!nearTip(_hit.x, _hit.z)) return;
+  // 这一批用完了：等全部晃完再从头记
+  if (stirNext >= stirs.length) {
+    if (stirs.some(Boolean)) return;
+    stirNext = 0;
+  }
+  const amp = STIR.gain * Math.min(speed / STIR.speedRef, 1.5);
+  stirs[stirNext++] = { x: _hit.x, z: _hit.z, t0: now, amp, dx: dx / d, dz: dz / d };
 });
 
 /** 铺平时风跟着归零 */
@@ -719,6 +755,9 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
   const f = gui.addFolder('鼠标划过起风');
   f.add(STIR, 'gain', 0, 2, 0.01).name('强度');
   f.add(STIR, 'radius', 0.1, 2, 0.01).name('范围 (米)');
+  f.add(STIR, 'tipReach', 0.05, 1, 0.01).name('离树梢多近才算划过 (米)');
+  f.add(STIR, 'tipLen', 0.1, 1.5, 0.01).name('枝条最后多长算树梢 (米)').onChange(buildTipSegs);
+  f.add(STIR, 'tipOuter', 0, 0.9, 0.01).name('只认外侧（离入口占比）').onChange(buildTipSegs);
   f.add(STIR, 'speedRef', 0.3, 10, 0.1).name('划多快算满强度 (米/秒)');
   f.add(STIR, 'spread', 0, 1.5, 0.01).name('向外扩散的滞后 (秒/米)');
   f.close();
