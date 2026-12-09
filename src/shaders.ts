@@ -107,6 +107,7 @@ uniform vec3 uSwing;      // 摆动频率（Hz）、衰减时间（秒）、起�
 uniform vec4 uStir[${STIR_SLOTS}];
 uniform vec2 uStirDir[${STIR_SLOTS}];
 uniform vec2 uStirShape;  // 1/半径²、离采样点每米晚多少秒起振
+uniform float uStirFade;  // 风来时鼠标起风淡出（1 → 0）
 uniform float uGeo;       // 几何增益：最软的砖的最大摆角（弧度）
 uniform float uSoftMin;   // 柔度下限
 uniform float uGeoRand;   // 几何随机度
@@ -164,7 +165,7 @@ void main() {
     float d2 = dot(dp, dp);
     float fall = exp(-d2 * uStirShape.x);
     if (fall < 0.01) continue;
-    float r = swing(st.z - sqrt(d2) * uStirShape.y - 0.5 * uTipLag * aSoft.y, freq) * st.w * fall;
+    float r = swing(st.z - sqrt(d2) * uStirShape.y - 0.5 * uTipLag * aSoft.y, freq) * st.w * fall * uStirFade;
     windVec += uStirDir[i] * r;
     resp += r;
   }

@@ -186,6 +186,7 @@ const brickUniforms = {
   uStir: { value: Array.from({ length: S.STIR_SLOTS }, () => new THREE.Vector4(0, 0, -1, 0)) },
   uStirDir: { value: Array.from({ length: S.STIR_SLOTS }, () => new THREE.Vector2(1, 0)) },
   uStirShape: { value: new THREE.Vector2(1, 0.25) },
+  uStirFade: { value: 1 },
   uWindAmt: { value: 1 },
   uDroopRoot: { value: new THREE.Vector4() },
   uDroopA: { value: new THREE.Vector4() },
@@ -461,6 +462,8 @@ const STIR = {
   tipLen: 0.35,   // 每根枝条最后多长算“末端”（米）
   tipReach: 0.18, // 指针离末端多近才算划过（米）
   tipOuter: 0.45, // 只认外侧的树梢：末端离主干入口至少多远（占最远距离）
+  windBlock: 0.3, // 自然风的“风势”超过多少就停掉鼠标起风（风势 = 各阵强度 × 还在晃的程度之和；单独一阵微风是 0.1～0.3）
+  fadeOut: 0.5,   // 风来时，正在晃的鼠标起风多快淡出（秒）
   radius: 0.55,   // 影响范围（米，高斯半径）
   speedRef: 2.5,  // 在树冠面上划多快算满强度（米/秒）
   spread: 0.25,   // 离采样点越远越晚起振（秒/米），像一圈小涟漪
@@ -500,6 +503,38 @@ let stirLast: { x: number; z: number; t: number } | null = null;
 const _ray = new THREE.Raycaster();
 const _plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -CANOPY_Y);
 const _hit = new THREE.Vector3();
+/** 自然风来时：不再记点，正在晃的淡出后清空，并且重新开一批，风止后马上就能再划 */
+let stirBlocked = false;
+let stirFading = false;
+let stirLastT = 0;
+/** 自然风的风势：每阵 = 强度 × 包络（波扫过画面和起振期间为 1，之后按摆动的衰减时间指数下降） */
+function windLevel(now: number) {
+  let sum = 0;
+  const hold = params.waveSweep + params.tipLag + params.swingRise;
+  for (const g of gusts) {
+    if (!g) continue;
+    const age = now - g.t0;
+    if (age < 0) continue;
+    sum += g.amp * (age < hold ? 1 : Math.exp(-(age - hold) / params.swingDecay));
+  }
+  return sum * params.wind * windFade;
+}
+function stepStir(now: number) {
+  const dt = Math.min(0.1, Math.max(0, now - stirLastT));
+  stirLastT = now;
+  stirBlocked = flatten.active || windLevel(now) > STIR.windBlock;
+  const u = brickUniforms.uStirFade;
+  if (stirBlocked && stirs.some(Boolean)) stirFading = true;
+  if (stirFading) {
+    u.value *= Math.exp(-dt / STIR.fadeOut);
+    if (u.value < 0.02) {
+      stirs.fill(null);
+      stirNext = 0;
+      stirFading = false;
+      u.value = 1;
+    }
+  }
+}
 const stirLife = () => params.swingRise + params.swingDecay * 3 + STIR.radius * 3 * STIR.spread;
 window.addEventListener('pointermove', (e) => {
   const now = performance.now() / 1000;
@@ -511,7 +546,7 @@ window.addEventListener('pointermove', (e) => {
   if (d < STIR.spacing) return;
   const speed = d / Math.max(now - last.t, 1e-3);
   stirLast = { x: _hit.x, z: _hit.z, t: now };
-  if (!nearTip(_hit.x, _hit.z)) return;
+  if (stirBlocked || !nearTip(_hit.x, _hit.z)) return;
   // 这一批用完了：等全部晃完再从头记
   if (stirNext >= stirs.length) {
     if (stirs.some(Boolean)) return;
@@ -738,6 +773,7 @@ renderer.setAnimationLoop(() => {
   const now = performance.now() / 1000;
   stepFlatten();
   stepWind(now);
+  stepStir(now);
   render();
 });
 
@@ -755,6 +791,8 @@ gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
   const f = gui.addFolder('鼠标划过起风');
   f.add(STIR, 'gain', 0, 2, 0.01).name('强度');
   f.add(STIR, 'radius', 0.1, 2, 0.01).name('范围 (米)');
+  f.add(STIR, 'windBlock', 0, 1, 0.01).name('风势超过多少就停掉鼠标起风');
+  f.add(STIR, 'fadeOut', 0.1, 3, 0.05).name('风来时淡出 (秒)');
   f.add(STIR, 'tipReach', 0.05, 1, 0.01).name('离树梢多近才算划过 (米)');
   f.add(STIR, 'tipLen', 0.1, 1.5, 0.01).name('枝条最后多长算树梢 (米)').onChange(buildTipSegs);
   f.add(STIR, 'tipOuter', 0, 0.9, 0.01).name('只认外侧（离入口占比）').onChange(buildTipSegs);
