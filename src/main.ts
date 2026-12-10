@@ -945,8 +945,20 @@ function render() {
   finalComposer.render();
 }
 
+// ---------- 性能：限帧率、渲染像素封顶 ----------
+
+const PERF = {
+  /** 最高帧率。画面里最快的是每秒一次左右的晃动，60 帧足够 */
+  fps: 60,
+  /** 内部渲染最多这么多像素（约 2560×1440），超过就按比例降，再由浏览器拉伸到全屏 */
+  maxPixels: 2560 * 1440,
+};
 function fit() {
-  setSize(window.innerWidth, window.innerHeight, Math.min(window.devicePixelRatio, 2));
+  const w = window.innerWidth, h = window.innerHeight;
+  let dpr = Math.min(window.devicePixelRatio, 2);
+  const px = w * h * dpr * dpr;
+  if (px > PERF.maxPixels) dpr *= Math.sqrt(PERF.maxPixels / px);
+  setSize(w, h, dpr);
 }
 window.addEventListener('resize', fit);
 fit();
@@ -977,7 +989,13 @@ function stepFlatten() {
   params.chaos = flatten.chaos * k;
   windFade = k;
 }
-function frame() {
+let lastFrameMs = -Infinity;
+function frame(t: number) {
+  // 限帧率：没到间隔就跳过这一次刷新。留 1 毫秒余量，免得 60Hz 屏上因为抖动掉到 30 帧
+  const interval = 1000 / PERF.fps;
+  if (t - lastFrameMs < interval - 1) return;
+  // 对齐到间隔的整数倍，帧间隔不会越拖越长
+  lastFrameMs = Math.max(lastFrameMs + interval, t - interval);
   const now = clockNow();
   stepFlatten();
   stepWind(now);
@@ -1010,6 +1028,14 @@ const sunCtl = {
 const DEBUG = import.meta.env.DEV || query.has('debug');
 const gui = new GUI({ title: '调试' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
+{
+  const f = gui.addFolder('性能');
+  f.add(PERF, 'fps', [30, 60, 120, 240]).name('最高帧率');
+  f.add(PERF, 'maxPixels', { '1080p': 1920 * 1080, '1440p': 2560 * 1440, '4K': 3840 * 2160 }).name('渲染像素封顶').onChange(fit);
+  const info = { get size() { const c = renderer.domElement; return `${c.width}×${c.height}`; } };
+  f.add(info, 'size').name('实际渲染尺寸').listen().disable();
+  f.close();
+}
 {
   const f = gui.addFolder('解析层');
   f.add(ANALYSIS, 'on').name('解析层');
@@ -1291,7 +1317,7 @@ async function softShot(name: string) {
 if (import.meta.env.DEV) {
   Object.assign(window, {
     __fl: {
-      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, ANALYSIS, boxes, clockNow, WEATHER, applyTier, branchShot, branchUniforms,
+      params, layout, shot, crop, thinFraction, render, leak, softShot, shotCtl, renderFrame, blow, gusts, windRhythm, breeze, bigGust, brickUniforms, WIND, camera, DROOP_ROOT, STIR, stirs, PERF, ANALYSIS, boxes, clockNow, WEATHER, applyTier, branchShot, branchUniforms,
       msaa: () => [finalComposer.readBuffer.samples, finalComposer.writeBuffer.samples, renderer.capabilities.maxSamples],
     },
   });
