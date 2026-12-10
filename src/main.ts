@@ -1156,17 +1156,30 @@ if (!DEBUG) gui.destroy();
 
 // ---------- 精简面板：只在网址带 ?test 时出现 ----------
 if (TEST) {
-  const t = new GUI({ title: '试玩' });
-  t.add({ go: startFlatten }, 'go').name('铺平 / 释放');
-  t.add(params, 'archDeg', 0, 60, 0.5).name('拱度 (°)').listen();
-  t.add(params, 'chaos', 0, 2, 0.01).name('乱度').listen();
-  t.add(params, 'bloom').name('辉光').listen();
-  t.add(ANALYSIS, 'on').name('解析层');
-  t.add(windRhythm, 'auto').name('自动起风');
-  t.add({ go: () => breeze() }, 'go').name('来一阵微风');
-  t.add({ go: () => bigGust() }, 'go').name('来一阵大风');
-  t.add(WEATHER, 'mode', { 按实测: 'auto', 无风: 'calm', 微风: 'breeze', 大风: 'windy' }).name('天气档位').onChange(applyTier);
-  t.add(PERF, 'maxPixels', { '1080p': 1920 * 1080, '1440p': 2560 * 1440, '4K': 3840 * 2160 }).name('渲染像素').onChange(fit);
+  // 给不懂中文的人试玩，文字用英文
+  const t = new GUI({ title: 'Try it' });
+  t.add({ go: startFlatten }, 'go').name('Flatten / Release');
+  t.add(params, 'archDeg', 0, 60, 0.5).name('Arch (°)').listen();
+  t.add(params, 'chaos', 0, 2, 0.01).name('Chaos').listen();
+  t.add(params, 'bloom').name('Bloom').listen();
+  t.add(ANALYSIS, 'on').name('Analysis layer');
+  t.add(windRhythm, 'auto').name('Auto wind');
+  t.add({ go: () => breeze() }, 'go').name('Breeze now');
+  t.add({ go: () => bigGust() }, 'go').name('Strong gust now');
+  t.add(WEATHER, 'mode', { 'Live (Espoo)': 'auto', Calm: 'calm', Breeze: 'breeze', Windy: 'windy' }).name('Weather').onChange(applyTier);
+  const TIER_EN: Record<Tier, string> = { calm: 'Calm', breeze: 'Breeze', windy: 'Windy' };
+  const live = {
+    get measured() {
+      const w = WEATHER;
+      return Number.isFinite(w.speed)
+        ? `${w.speed.toFixed(1)} m/s, gusts ${w.gust.toFixed(1)} m/s`
+        : 'not available yet';
+    },
+    get tier() { return TIER_EN[WEATHER.tier]; },
+  };
+  t.add(live, 'measured').name('Measured in Espoo').listen().disable();
+  t.add(live, 'tier').name('Current level').listen().disable();
+  t.add(PERF, 'maxPixels', { '1080p': 1920 * 1080, '1440p': 2560 * 1440, '4K': 3840 * 2160 }).name('Render resolution').onChange(fit);
 }
 
 // ---------- 里程碑截图（仅开发时） ----------
