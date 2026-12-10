@@ -327,7 +327,8 @@ const branchUniforms = {
   uMottle: { value: 1 },
   uMottleScale: { value: 0.13 },
   uMottleW: { value: new THREE.Vector2(0.02, 0.06) },
-  uMottleCut: { value: new THREE.Vector3(0.36, 0.6, 0.7) },
+  // 深块阈值 0 = 不要深块（原来是深块的地方归入底色）
+  uMottleCut: { value: new THREE.Vector3(0, 0.6, 0.7) },
   uMottleWarp: { value: 0.7 },
   uFacet: { value: 1 },
   uFacetScale: { value: 1 },
