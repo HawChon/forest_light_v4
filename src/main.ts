@@ -1025,7 +1025,9 @@ const sunCtl = {
 
 // ---------- 调试面板：只在开发时或网址带 ?debug 时出现 ----------
 
-const DEBUG = import.meta.env.DEV || query.has('debug');
+// ?test：给别人试玩的精简面板（优先于完整面板，开发时也一样）
+const TEST = query.has('test');
+const DEBUG = !TEST && (import.meta.env.DEV || query.has('debug'));
 const gui = new GUI({ title: '调试' });
 gui.add({ go: startFlatten }, 'go').name('铺平 / 释放');
 {
@@ -1151,6 +1153,21 @@ gui.add(branchUniforms.uTipFade, 'value', 0, 1, 0.01).name('枝梢化开');
 }
 gui.add(brickUniforms.uBleed, 'value', 0, 1, 0.01).name('枝梢渗染');
 if (!DEBUG) gui.destroy();
+
+// ---------- 精简面板：只在网址带 ?test 时出现 ----------
+if (TEST) {
+  const t = new GUI({ title: '试玩' });
+  t.add({ go: startFlatten }, 'go').name('铺平 / 释放');
+  t.add(params, 'archDeg', 0, 60, 0.5).name('拱度 (°)').listen();
+  t.add(params, 'chaos', 0, 2, 0.01).name('乱度').listen();
+  t.add(params, 'bloom').name('辉光').listen();
+  t.add(ANALYSIS, 'on').name('解析层');
+  t.add(windRhythm, 'auto').name('自动起风');
+  t.add({ go: () => breeze() }, 'go').name('来一阵微风');
+  t.add({ go: () => bigGust() }, 'go').name('来一阵大风');
+  t.add(WEATHER, 'mode', { 按实测: 'auto', 无风: 'calm', 微风: 'breeze', 大风: 'windy' }).name('天气档位').onChange(applyTier);
+  t.add(PERF, 'maxPixels', { '1080p': 1920 * 1080, '1440p': 2560 * 1440, '4K': 3840 * 2160 }).name('渲染像素').onChange(fit);
+}
 
 // ---------- 里程碑截图（仅开发时） ----------
 // 输出一张 2×2：上排 参考图 | 本作，下排是各自的灰度版。存进 screenshots/。
