@@ -324,11 +324,11 @@ const branchUniforms = {
   uDeep: { value: rgb(PALETTE.branchDeep) },
   uLightA: { value: rgb(PALETTE.branchLightA) },
   uLightB: { value: rgb(PALETTE.branchLightB) },
-  uMottle: { value: 1 },
+  uMottle: { value: 0.29 },
   uMottleScale: { value: 0.13 },
   uMottleW: { value: new THREE.Vector2(0.02, 0.06) },
-  // 深块阈值 0 = 不要深块（原来是深块的地方归入底色）
-  uMottleCut: { value: new THREE.Vector3(0, 0.6, 0.7) },
+  // 深块、亮斑外圈、亮斑内圈的阈值（深块设 0 = 不要深块）
+  uMottleCut: { value: new THREE.Vector3(0.42, 0.68, 0.7) },
   uMottleWarp: { value: 0.7 },
   uFacet: { value: 1 },
   uFacetScale: { value: 1 },
